@@ -38,7 +38,7 @@ The native shell is the package project under `shell/`.
 Cartridge for Android is packaged as a lightweight, controller-first native Android application under `android/`:
 - **Gamepad-native input:** Automatic mapping for hardware controllers, D-pads, bumpers, and analog thumbsticks on Ayn Odin, Retroid Pocket, Anbernic, and Android TV remotes.
 - **Immersive mode:** True edge-to-edge fullscreen sticky layout with system bars hidden during gameplay.
-- **External emulator handoff:** Option to dispatch local ROMs directly to installed emulators (RetroArch, Dolphin, PPSSPP, NetherSX2, DuckStation) via Android's `ACTION_VIEW` intent.
+- **External emulator handoff:** Cartridge shares downloaded ROMs with compatible Android emulators. For RetroArch, allow storage access and install the core for the system (mGBA for Game Boy Advance), then launch the game from Cartridge. Lemuroid needs to index the file first. Choose **Export ROM for Lemuroid**, open Lemuroid, and select `Download/Cartridge` as your ROMs directory. Rescan that directory when you export more games. Shared copies are stored in Downloads.
 
 ### Building Android App
 
