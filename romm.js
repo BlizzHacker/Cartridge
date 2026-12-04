@@ -65,9 +65,14 @@ const ROMM = (() => {
     } catch (e) {
       throw netError(e);
     }
-    if (r.status === 401 || r.status === 403) {
+    if (r.status === 401) {
       // A 30-minute access token will expire mid-session; refresh once and
-      // replay before making the user sign in again.
+      // replay before making the user sign in again. Only 401 means the
+      // credential itself is dead: RomM answers 403 for a VALID token that is
+      // simply not allowed this (a scope-limited paired token, or a
+      // per-endpoint rule), and treating that as "signed out" used to wipe a
+      // working session and send the user back to pairing for no reason.
+      // A 403 now falls through to the plain HTTP error below instead.
       if (!retried && await refreshAccess()) return req(path, opts, true);
       throw new AuthError('auth');
     }
