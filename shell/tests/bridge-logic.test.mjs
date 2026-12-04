@@ -85,6 +85,25 @@ const isAuthStatus = s => s === 400 || s === 401 || s === 403 || s === 422;
 for (const s of [400, 401, 403, 422]) assert.equal(isAuthStatus(s), true, s + ' is a credential problem');
 for (const s of [404, 500, 502, 503]) assert.equal(isAuthStatus(s), false, s + ' is a server problem, not a bad code');
 
+// --- established-token auth vs forbidden (mirrors romm.js req) ---
+// Once a token is stored, only 401 means the credential itself is dead
+// (refresh once, then sign in again). A 403 is a VALID token the server
+// refuses that one call for (a scope-limited paired token, a per-endpoint
+// rule): it must surface as a plain HTTP error, never as AuthError, which the
+// library screens turn into clearAuth() + forced re-pairing of a working
+// session — the "won't connect for no reason" report.
+const reqReason = (status, canRefresh) => {
+  if (status === 401) return canRefresh ? 'retry-with-new-token' : 'auth';
+  if (status >= 200 && status < 300) return 'ok';
+  return 'http-' + status;
+};
+assert.equal(reqReason(401, true), 'retry-with-new-token', '401 refreshes once');
+assert.equal(reqReason(401, false), 'auth', '401 without a refresh token is auth');
+assert.equal(reqReason(403, true), 'http-403', '403 is NOT auth even when a refresh token exists');
+assert.equal(reqReason(403, false), 'http-403', '403 never clears a paired client session');
+assert.equal(reqReason(404, false), 'http-404', 'other statuses stay plain HTTP errors');
+assert.equal(reqReason(200, false), 'ok');
+
 // --- native error classification (mirrors NativeFetch.ClassifyNetworkError) ---
 function classify(text) {
   text = text.toLowerCase();
