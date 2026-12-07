@@ -146,9 +146,11 @@ namespace RommForXbox.Shell
                 // a disposed gate and throw ObjectDisposedException. This runs
                 // on the WebView2 message handler, where an escaping exception
                 // takes the app down mid-download — swallow both that race and
-                // duplicate acks.
+                // duplicate acks. Only those two: a bare catch here would also
+                // hide a genuine fault in this path.
                 try { gate.Release(); }
-                catch (Exception) { /* duplicate ack, or the gate is already disposed */ }
+                catch (ObjectDisposedException) { /* the gate is already gone */ }
+                catch (SemaphoreFullException) { /* duplicate ack; harmless */ }
             }
         }
 

@@ -890,7 +890,11 @@ async function loadGames() {
   } catch (e) {
     if (e instanceof ROMM.AuthError) { CFG.clearAuth(); return enterAuth(); }
     noteFailure('load games', e);
-    $('lib-status').textContent = 'Could not load games: ' + e.message;
+    // Same formatter as showLibrary's catch: a plain HTTP error here (a 403 on
+    // a scope-limited token, say) used to surface as "Could not load games:
+    // HTTP 403" — the bare code this file elsewhere goes out of its way to
+    // turn into a sentence.
+    $('lib-status').textContent = probeMessage(e, CFG.server) + '  (Y for settings)';
   }
 }
 
