@@ -1,0 +1,48 @@
+name: Apple apps (iOS, iPadOS and macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apple/**'
+      - 'scripts/apple/**'
+      - '.github/workflows/apple.yml'
+      - '*.html'
+      - '*.js'
+      - '*.css'
+  pull_request:
+    paths:
+      - 'apple/**'
+      - 'scripts/apple/**'
+      - '.github/workflows/apple.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build and upload to App Store Connect (TestFlight), e.g. 1.0.0. Leave empty for build & test only.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & test Cartridge (iOS + macOS)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: scripts/apple/generate.sh
+      - name: Run CartridgeTests on macOS
+        run: |
+          cd apple
+          xcodebuild -project Cartridge.xcodeproj -scheme CartridgeTests -destination 'platform=macOS' \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
+      - name: Build Cartridge-iOS and Cartridge-macOS (unsigned Release)
+        run: |
+          cd apple
+          for spec in 'Cartridge-iOS|generic/platform=iOS' 'Cartridge-macOS|generic/platform=macOS'; do
+            xcodebuild -project Cartridge.xcodeproj -scheme "${spec%%|*}" -configuration Release \
+              -destination "${spec#*|}" CODE_SIGNING_ALLOWED=NO build
+          done
