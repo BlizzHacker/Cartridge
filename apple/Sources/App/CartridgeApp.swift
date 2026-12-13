@@ -2,10 +2,16 @@ import SwiftUI
 
 @main
 struct CartridgeApp: App {
+    #if !os(tvOS)
     @StateObject private var server = LocalBundleServer()
+    #endif
 
     var body: some Scene {
         WindowGroup {
+            #if os(tvOS)
+            CartridgeTVView()
+                .preferredColorScheme(.dark)
+            #else
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let url = server.baseURL {
@@ -37,6 +43,10 @@ struct CartridgeApp: App {
             .task {
                 server.start()
             }
+            #endif
         }
+        #if os(visionOS)
+        .defaultSize(width: 1280, height: 800)
+        #endif
     }
 }

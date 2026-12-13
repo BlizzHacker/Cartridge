@@ -1,7 +1,8 @@
+#if !os(tvOS)
 import SwiftUI
 import WebKit
 
-#if os(iOS)
+#if os(iOS) || os(visionOS)
 struct CartridgeWebView: UIViewRepresentable {
     let url: URL
 
@@ -59,4 +60,5 @@ struct CartridgeWebView: NSViewRepresentable {
         let bridge = GameControllerBridge()
     }
 }
+#endif
 #endif
