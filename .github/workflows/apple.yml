@@ -15,6 +15,8 @@ on:
       - 'apple/**'
       - 'scripts/apple/**'
       - '.github/workflows/apple.yml'
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -46,3 +48,21 @@ jobs:
             xcodebuild -project Cartridge.xcodeproj -scheme "${spec%%|*}" -configuration Release \
               -destination "${spec#*|}" CODE_SIGNING_ALLOWED=NO build
           done
+
+  app-store:
+    name: Upload Cartridge to App Store Connect (TestFlight)
+    needs: build
+    if: github.event_name != 'pull_request' && ((github.event_name == 'release' && !github.event.release.prerelease) || inputs.version != '')
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Archive, sign and upload to TestFlight
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: scripts/apple/upload.sh

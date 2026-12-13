@@ -23,8 +23,11 @@ if [ ! -x "$binary" ]; then
   mkdir -p "$tools"
   curl -fsSL --retry 3 --connect-timeout 20 -o "$tools/xcodegen.zip" \
     "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
-  echo "$XCODEGEN_SHA256  $tools/xcodegen.zip" | shasum -a 256 -c - > /dev/null \
-    || { echo "::error::XcodeGen checksum mismatch" >&2; exit 1; }
+  actual=$(shasum -a 256 "$tools/xcodegen.zip" | awk '{print $1}')
+  if [ "$actual" != "$XCODEGEN_SHA256" ]; then
+    echo "::error::XcodeGen checksum mismatch: got $actual expected $XCODEGEN_SHA256" >&2
+    exit 1
+  fi
   unzip -q -o "$tools/xcodegen.zip" -d "$tools"
 fi
 
