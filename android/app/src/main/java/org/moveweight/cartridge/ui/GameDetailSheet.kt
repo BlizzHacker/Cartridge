@@ -263,6 +263,7 @@ fun GameDetailDialog(
                     val label = when {
                         rom.shouldStream ->
                             "Stream ${rom.platformSlug.uppercase()} via RomM Stream Server"
+                        bestInstalled?.target?.id == "lemuroid" -> "Export ROM for Lemuroid"
                         localFile == null && bestInstalled != null ->
                             "Download & Play in ${bestInstalled.target.displayName}"
                         localFile != null && bestInstalled != null ->

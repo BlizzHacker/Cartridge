@@ -1,7 +1,10 @@
 package org.moveweight.cartridge.ui
 
+import android.Manifest
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -73,6 +77,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -115,6 +120,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import java.io.File
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import org.moveweight.cartridge.data.RommApiClient
@@ -295,6 +301,50 @@ fun CartridgeLauncherApp(
         }
     }
 
+    var romImport by remember { mutableStateOf<EmulatorLauncher.RomImport?>(null) }
+    var launchInProgress by remember { mutableStateOf(false) }
+    var pendingLegacyLaunch by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val resumeLaunch = pendingLegacyLaunch
+        pendingLegacyLaunch = null
+        if (granted) {
+            resumeLaunch?.invoke()
+        } else {
+            Toast.makeText(context, "Storage access is needed to export the ROM to Downloads.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun launchExternalRom(file: File, platformSlug: String, packageName: String?) {
+        if (launchInProgress || pendingLegacyLaunch != null) return
+        val target = packageName ?: EmulatorLauncher.bestInstalledForSlug(context, platformSlug)?.installedPackage
+        val launch: () -> Unit = {
+            scope.launch {
+                launchInProgress = true
+                try {
+                    EmulatorLauncher.launchRomInExternalEmulator(context, file, target, platformSlug).fold(
+                        onSuccess = { guidance ->
+                            if (guidance != null) {
+                                selectedRom = null
+                                romImport = guidance
+                            }
+                        },
+                        onFailure = { error ->
+                            Toast.makeText(context, "Launch error: ${error.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                } finally {
+                    launchInProgress = false
+                }
+            }
+        }
+        if (EmulatorLauncher.needsLegacyExportPermission(context, target)) {
+            pendingLegacyLaunch = launch
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            launch()
+        }
+    }
+
     fun startRomDownload(rom: RomItem, launchPackageAfter: String? = null, triggerLaunchAfter: Boolean = false) {
         scope.launch {
             activeDownload = DownloadState(
@@ -327,15 +377,7 @@ fun CartridgeLauncherApp(
                         isRunning = false
                     )
                     if (triggerLaunchAfter) {
-                        val launchRes = EmulatorLauncher.launchRomInExternalEmulator(
-                            context = context,
-                            romFile = file,
-                            packageName = launchPackageAfter,
-                            platformSlug = rom.platformSlug
-                        )
-                        launchRes.onFailure { err ->
-                            Toast.makeText(context, "Launch error: ${err.message}", Toast.LENGTH_LONG).show()
-                        }
+                        launchExternalRom(file, rom.platformSlug, launchPackageAfter)
                     }
                 },
                 onFailure = { err ->
@@ -380,15 +422,7 @@ fun CartridgeLauncherApp(
             scope.launch {
                 // Pull latest RomM cloud save before launching so 2-4P couch progress resumes!
                 RommApiClient.pullCloudSaveForRom(config, rom)
-                val res = EmulatorLauncher.launchRomInExternalEmulator(
-                    context = context,
-                    romFile = existing,
-                    packageName = bestPkg,
-                    platformSlug = rom.platformSlug
-                )
-                res.onFailure { err ->
-                    Toast.makeText(context, "Launch error: ${err.message}", Toast.LENGTH_LONG).show()
-                }
+                launchExternalRom(existing, rom.platformSlug, bestPkg)
             }
         } else {
             selectedRom = rom
@@ -398,6 +432,22 @@ fun CartridgeLauncherApp(
     }
 
     MaterialTheme(colorScheme = CartridgeDarkColors) {
+        romImport?.let { guidance ->
+            AlertDialog(
+                onDismissRequest = { romImport = null },
+                title = { Text("Open in ${guidance.emulatorName}") },
+                text = { Text(guidance.instructions) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        romImport = null
+                        if (!EmulatorLauncher.openInstalledEmulator(context, guidance.packageName)) {
+                            Toast.makeText(context, "Could not open ${guidance.emulatorName}.", Toast.LENGTH_LONG).show()
+                        }
+                    }) { Text("Open ${guidance.emulatorName}") }
+                },
+                dismissButton = { TextButton(onClick = { romImport = null }) { Text("Close") } }
+            )
+        }
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
@@ -515,13 +565,7 @@ fun CartridgeLauncherApp(
                     1 -> LocalDownloadsScreen(
                         localRoms = localRoms,
                         onPlayLocal = { entry ->
-                            val best = EmulatorLauncher.bestInstalledForSlug(context, entry.platformSlug)
-                            EmulatorLauncher.launchRomInExternalEmulator(
-                                context = context,
-                                romFile = entry.file,
-                                packageName = best?.installedPackage,
-                                platformSlug = entry.platformSlug
-                            )
+                            launchExternalRom(entry.file, entry.platformSlug, null)
                         },
                         onDeleteLocal = { entry ->
                             entry.file.delete()

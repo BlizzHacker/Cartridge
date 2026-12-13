@@ -1,18 +1,34 @@
 package org.moveweight.cartridge.emulators
 
+import android.Manifest
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.moveweight.cartridge.model.EmulatorTarget
 import org.moveweight.cartridge.model.InstalledEmulatorStatus
 import java.io.File
 
 object EmulatorLauncher {
+    private const val LEMUROID_PACKAGE = "com.swordfish.lemuroid"
+    private const val RETROARCH_ACTIVITY = "com.retroarch.browser.retroactivity.RetroActivityFuture"
+
+    data class RomImport(
+        val emulatorName: String,
+        val packageName: String,
+        val instructions: String
+    )
 
     private val RETROARCH_PACKAGES = setOf(
         "com.retroarch.aarch64",
@@ -128,9 +144,17 @@ object EmulatorLauncher {
         ),
         EmulatorTarget(
             id = "pizzaboy",
-            displayName = "Pizza Boy / Lemuroid",
+            displayName = "Pizza Boy",
             systemLabel = "Game Boy, GBC & Game Boy Advance",
-            packageNames = listOf("it.dbtecno.pizzaboygbapro", "it.dbtecno.pizzaboygba", "it.dbtecno.pizzaboy", "com.swordfish.lemuroid"),
+            packageNames = listOf("it.dbtecno.pizzaboygbapro", "it.dbtecno.pizzaboygba", "it.dbtecno.pizzaboy"),
+            supportedSlugs = setOf("gb", "gbc", "gba"),
+            websiteUrl = "https://play.google.com/store/apps/details?id=it.dbtecno.pizzaboygba"
+        ),
+        EmulatorTarget(
+            id = "lemuroid",
+            displayName = "Lemuroid",
+            systemLabel = "Game Boy, GBC & Game Boy Advance",
+            packageNames = listOf(LEMUROID_PACKAGE),
             supportedSlugs = setOf("gb", "gbc", "gba"),
             websiteUrl = "https://github.com/Swordfish90/Lemuroid"
         )
@@ -179,121 +203,113 @@ object EmulatorLauncher {
         }
     }
 
-    fun launchRomInExternalEmulator(
+    fun needsLegacyExportPermission(context: Context, packageName: String?): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            (packageName == LEMUROID_PACKAGE || packageName in RETROARCH_PACKAGES) &&
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+    }
+
+    suspend fun launchRomInExternalEmulator(
         context: Context,
         romFile: File,
         packageName: String? = null,
         platformSlug: String = ""
-    ): Result<String> {
+    ): Result<RomImport?> {
         return try {
-            val resolvedPkg = packageName
-                ?: bestInstalledForSlug(context, platformSlug)?.installedPackage
-
-            // Direct RetroArch RetroActivityFuture launch for instant zero-menu gameplay!
-            if (resolvedPkg != null && resolvedPkg in RETROARCH_PACKAGES) {
-                val coreName = coreForPlatform(platformSlug, romFile.extension)
-                if (coreName != null) {
-                    val launchableFile = stageReadableRomIfNeeded(romFile, platformSlug)
-                    val raIntent = buildRetroArchIntent(context, resolvedPkg, launchableFile, coreName)
-                    try {
-                        context.startActivity(raIntent)
-                        return Result.success("Playing ${romFile.nameWithoutExtension} in RetroArch")
-                    } catch (_: Exception) {
-                        // Fall through to generic intent if RetroActivityFuture rejects
-                    }
-                }
-            }
-
-            val uri: Uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                romFile
-            )
-            val ext = romFile.extension.lowercase()
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            require(romFile.isFile && romFile.length() > 0) { "Download the ROM again before playing." }
+            val resolvedPkg = packageName ?: bestInstalledForSlug(context, platformSlug)?.installedPackage
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(romFile.extension.lowercase())
                 ?: "application/octet-stream"
 
-            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime)
-                if (!resolvedPkg.isNullOrBlank()) {
-                    setPackage(resolvedPkg)
+            when (resolvedPkg) {
+                LEMUROID_PACKAGE -> {
+                    val exported = withContext(Dispatchers.IO) { SharedRomExport.export(context, romFile, platformSlug) }
+                    val folder = "${SharedRomExport.DIRECTORY}/${exported.parentFile?.name}"
+                    Result.success(RomImport(
+                        "Lemuroid",
+                        resolvedPkg,
+                        "${exported.name} is in $folder. " +
+                            "In Lemuroid, select Cartridge as your ROMs directory or rescan it, then select the game."
+                    ))
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-
-            try {
-                context.startActivity(viewIntent)
-                Result.success("Launched ${romFile.name}")
-            } catch (_: Exception) {
-                if (!resolvedPkg.isNullOrBlank()) {
-                    val launchAppIntent = context.packageManager.getLaunchIntentForPackage(resolvedPkg)
-                    if (launchAppIntent != null) {
-                        launchAppIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(launchAppIntent)
-                        return Result.success("Opened $resolvedPkg (load ${romFile.name})")
+                in RETROARCH_PACKAGES -> {
+                    val pkg = requireNotNull(resolvedPkg)
+                    val exported = withContext(Dispatchers.IO) { SharedRomExport.export(context, romFile, platformSlug) }
+                    val appInfo = context.packageManager.getApplicationInfo(pkg, 0)
+                    val storagePermissionNeeded = appInfo.targetSdkVersion < Build.VERSION_CODES.R &&
+                        context.packageManager.checkPermission(Manifest.permission.READ_EXTERNAL_STORAGE, pkg) !=
+                        PackageManager.PERMISSION_GRANTED
+                    val coreName = coreForPlatform(platformSlug, romFile.extension)
+                    if (coreName != null && !storagePermissionNeeded) {
+                        try {
+                            context.startActivity(buildRetroArchIntent(context, appInfo, exported, coreName))
+                            return Result.success(null)
+                        } catch (_: ActivityNotFoundException) {
+                            // Some builds expose only the regular launcher.
+                        }
                     }
+                    val folder = "${SharedRomExport.DIRECTORY}/${exported.parentFile?.name}"
+                    Result.success(RomImport(
+                        "RetroArch",
+                        pkg,
+                        "Grant RetroArch storage access if prompted and install a core for this system. " +
+                            "Open ${exported.name} in $folder using Load Content, or return to Cartridge to play."
+                    ))
                 }
-                val chooser = Intent.createChooser(
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "*/*")
+                else -> {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", romFile)
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, mime)
+                        setPackage(resolvedPkg)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    },
-                    "Play ${romFile.name} with..."
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (resolvedPkg == null) {
+                        if (viewIntent.resolveActivity(context.packageManager) == null) {
+                            throw ActivityNotFoundException("Install an emulator that can open .${romFile.extension} files.")
+                        }
+                        context.startActivity(Intent.createChooser(viewIntent, "Play ${romFile.name} with…").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        })
+                    } else {
+                        try {
+                            context.startActivity(viewIntent)
+                        } catch (_: ActivityNotFoundException) {
+                            val appName = CATALOG.firstOrNull { resolvedPkg in it.packageNames }?.displayName ?: resolvedPkg
+                            throw ActivityNotFoundException("$appName could not open ${romFile.name} directly.")
+                        }
+                    }
+                    Result.success(null)
                 }
-                context.startActivity(chooser)
-                Result.success("Opened system emulator chooser for ${romFile.name}")
             }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    private fun stageReadableRomIfNeeded(romFile: File, platformSlug: String): File {
-        return try {
-            val sharedDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "Cartridge/${platformSlug.ifBlank { "roms" }}"
-            )
-            if (sharedDir.exists() || sharedDir.mkdirs()) {
-                val target = File(sharedDir, romFile.name)
-                if (!target.exists() || target.length() != romFile.length()) {
-                    romFile.copyTo(target, overwrite = true)
-                }
-                if (target.exists() && target.length() > 0L) return target
-            }
-            romFile
-        } catch (_: Exception) {
-            romFile
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 
     private fun buildRetroArchIntent(
         context: Context,
-        raPackage: String,
+        appInfo: ApplicationInfo,
         romFile: File,
         coreFileName: String
     ): Intent {
+        val raPackage = appInfo.packageName
+        val dataDir = appInfo.dataDir
         val sdcard = Environment.getExternalStorageDirectory().absolutePath
-        val dataDir = "/data/data/$raPackage"
         val externalDir = "$sdcard/Android/data/$raPackage/files"
-        val corePath = "$dataDir/cores/$coreFileName"
-        val configPath = "$externalDir/retroarch.cfg"
-        val apkPath = try {
-            context.packageManager.getApplicationInfo(raPackage, 0).sourceDir
-        } catch (_: Exception) {
-            ""
-        }
 
         return Intent(Intent.ACTION_MAIN).apply {
-            component = ComponentName(raPackage, "com.retroarch.browser.retroactivity.RetroActivityFuture")
+            component = ComponentName(raPackage, RETROARCH_ACTIVITY)
             putExtra("ROM", romFile.absolutePath)
-            putExtra("LIBRETRO", corePath)
-            putExtra("CONFIGFILE", configPath)
-            putExtra("IME", "com.android.inputmethod.latin/.LatinIME")
+            putExtra("LIBRETRO", "$dataDir/cores/$coreFileName")
+            // Newer builds choose their own config path and can prompt for storage access.
+            if (appInfo.targetSdkVersion < Build.VERSION_CODES.R) {
+                putExtra("CONFIGFILE", "$externalDir/retroarch.cfg")
+            }
+            putExtra("IME", Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD))
             putExtra("DATADIR", dataDir)
-            if (apkPath.isNotBlank()) putExtra("APK", apkPath)
+            putExtra("APK", appInfo.sourceDir)
             putExtra("SDCARD", sdcard)
             putExtra("DOWNLOADS", "$sdcard/Download")
             putExtra("SCREENSHOTS", "$sdcard/Pictures")
@@ -302,17 +318,23 @@ object EmulatorLauncher {
         }
     }
 
+    fun openInstalledEmulator(context: Context, packageName: String): Boolean {
+        val pm = context.packageManager
+        val launch = pm.getLaunchIntentForPackage(packageName) ?: pm.getLeanbackLaunchIntentForPackage(packageName)
+            ?: return false
+        return try {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launch)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
     fun openEmulatorOrStore(context: Context, status: InstalledEmulatorStatus) {
         try {
             val pkg = status.installedPackage
-            if (pkg != null) {
-                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                if (launch != null) {
-                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(launch)
-                    return
-                }
-            }
+            if (pkg != null && openInstalledEmulator(context, pkg)) return
             val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(status.target.websiteUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
