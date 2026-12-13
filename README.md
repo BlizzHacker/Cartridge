@@ -1,15 +1,22 @@
 # Cartridge
 
-Browse and play your self-hosted retro game library across **Xbox, Windows, and Android** with gamepad-first navigation, RomM v5 API pairing, and direct emulator handoff.
+Browse and play your self-hosted retro game library across **iPhone, iPad, Mac, Xbox, Windows, and Android** with gamepad-first navigation, RomM v5 & ROMarr API pairing, and native controller support.
 
 [![Build Cartridge](https://github.com/BlizzHacker/Cartridge/actions/workflows/shell-msix.yml/badge.svg)](https://github.com/BlizzHacker/Cartridge/actions/workflows/shell-msix.yml)
+[![Apple Build](https://github.com/BlizzHacker/Cartridge/actions/workflows/apple.yml/badge.svg)](https://github.com/BlizzHacker/Cartridge/actions/workflows/apple.yml)
 
-**[Xbox](#cartridge-for-xbox)** · **[Android](#cartridge-for-android)** · **[Windows & Web](#cartridge-for-windows--web)** · **[Connect](#connect-your-library)** · **[Known limits](#what-is-and-is-not-verified)** · **[Report a problem](https://github.com/BlizzHacker/Cartridge/issues)**
+[![iOS & macOS TestFlight](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](#cartridge-for-ios-ipados--macos)
+[![Xbox & Windows Store](https://img.shields.io/badge/Xbox_%26_Windows-Microsoft_Store-0078D6?style=for-the-badge&logo=microsoft&logoColor=white)](https://apps.microsoft.com/detail/9mxc51w17lh4)
+[![Android APK](https://img.shields.io/badge/Android-Download_APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/Cartridge/releases/latest)
+[![Works with ROMarr](https://img.shields.io/badge/Works_with-ROMarr-22C55E?style=for-the-badge)](https://github.com/BlizzHacker/romarr)
+
+**[iOS, iPadOS & macOS](#cartridge-for-ios-ipados--macos)** · **[Xbox](#cartridge-for-xbox)** · **[Android](#cartridge-for-android)** · **[Windows & Web](#cartridge-for-windows--web)** · **[Connect](#connect-your-library)** · **[Known limits](#what-is-and-is-not-verified)** · **[Report a problem](https://github.com/BlizzHacker/Cartridge/issues)**
 
 ## Supported Platforms
 
 | Platform | Type | Best Fit | Description & Install |
 |---|---|---|---|
+| **iPhone, iPad & Mac** | Native SwiftUI (`apple/`) | iPhone, iPad, Apple Silicon & Intel Mac | Native `GameController.framework` (MFi, Xbox, DualSense, Switch Pro) at 60 Hz, local loopback server with COOP/COEP for threaded EmulatorJS/WASM cores, and seamless connection to **RomM** or **ROMarr Standalone**. Build via `scripts/apple/generate.sh` or join TestFlight. |
 | **Xbox** | Native UWP (WebView2) + Browser | Xbox Series X\|S & Xbox One | Native controller input, big-screen TV navigation, and EmulatorJS cores. Available on [Microsoft Store (App ID: 9MXC51W17LH4)](https://apps.microsoft.com/detail/9mxc51w17lh4) or via Dev Mode sideload. |
 | **Android** | Native Handheld Client (WebView) | Retro handhelds (Ayn Odin, Retroid Pocket, Anbernic), Android TV, tablets, phones | Gamepad-native fullscreen launcher with analog stick support, cleartext LAN discovery, and intent dispatch to RetroArch, Dolphin, PPSSPP, and NetherSX2. Build via `android/`. |
 | **Windows & Web** | Desktop Shell & Static Web App | PC, Mac, Steam Deck, Browser | Static HTML/CSS/JS frontend that can run standalone, in Electron via [Cartridge for Windows](https://github.com/BlizzHacker/RommForDesktop), or reverse-proxied with your server. |
@@ -21,6 +28,18 @@ Browse and play your self-hosted retro game library across **Xbox, Windows, and 
 - A supported player or core for the selected game. A streaming server is optional and adds remote play for heavy systems.
 
 Cartridge is a dedicated player client. RomM or ROMarr supplies library data, covers, files and save-state services. [ROMarr](https://github.com/BlizzHacker/romarr) automates game acquisition, DAT checksum verification, and library imports.
+
+## Cartridge for iOS, iPadOS & macOS
+
+Cartridge for Apple devices lives under `apple/` and pairs with both **RomM** and **ROMarr** (including ROMarr's Standalone iOS/macOS local server):
+- **Native GameController support:** 60 Hz `GameController.framework` bridge for MFi, Xbox, PlayStation DualSense/DualShock, and Switch Pro controllers.
+- **Threaded EmulatorJS / WASM playback:** Serves the bundled Cartridge client from an in-process `127.0.0.1` loopback server with `COOP`/`COEP` headers for `SharedArrayBuffer`.
+- **Full-screen edge-to-edge layout:** Built for iPhone, iPad, Mac, and AirPlay / external displays.
+
+```bash
+scripts/apple/generate.sh
+open apple/Cartridge.xcodeproj
+```
 
 ## Cartridge for Xbox
 
