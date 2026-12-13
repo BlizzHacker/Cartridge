@@ -3,7 +3,7 @@
 set -euo pipefail
 
 XCODEGEN_VERSION=2.49.0
-XCODEGEN_SHA256=ae5598b33a19ad1e23e775d6648f9375c3529c970905f489358a21055b65e53
+XCODEGEN_SHA256=ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 web_out="$root/apple/Generated/web-bundle"
