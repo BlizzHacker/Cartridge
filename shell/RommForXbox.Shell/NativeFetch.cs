@@ -140,7 +140,16 @@ namespace RommForXbox.Shell
             SemaphoreSlim gate;
             if (id.Length > 0 && Gates.TryGetValue(id, out gate))
             {
+                // Handle()'s finally-block removes AND disposes the gate when
+                // the request ends, so an ack racing that (the renderer answers
+                // the final chunk at the same moment a read fails, say) can hit
+                // a disposed gate and throw ObjectDisposedException. This runs
+                // on the WebView2 message handler, where an escaping exception
+                // takes the app down mid-download — swallow both that race and
+                // duplicate acks. Only those two: a bare catch here would also
+                // hide a genuine fault in this path.
                 try { gate.Release(); }
+                catch (ObjectDisposedException) { /* the gate is already gone */ }
                 catch (SemaphoreFullException) { /* duplicate ack; harmless */ }
             }
         }
