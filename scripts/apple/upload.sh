@@ -49,7 +49,15 @@ PLIST
 
 "$here/generate.sh"
 cd "$root/apple"
-for spec in 'Cartridge-iOS|generic/platform=iOS' 'Cartridge-macOS|generic/platform=macOS'; do
+sdks=$(xcodebuild -showsdks)
+specs=('Cartridge-iOS|generic/platform=iOS' 'Cartridge-macOS|generic/platform=macOS')
+if echo "$sdks" | grep -q 'appletvos'; then
+  specs+=('Cartridge-tvOS|generic/platform=tvOS')
+fi
+if echo "$sdks" | grep -q 'xros'; then
+  specs+=('Cartridge-visionOS|generic/platform=visionOS')
+fi
+for spec in "${specs[@]}"; do
   scheme=${spec%%|*}
   if [[ $scheme == Cartridge-macOS ]]; then
     archive_sign=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER=)

@@ -1,3 +1,4 @@
+#if !os(tvOS)
 import Foundation
 import GameController
 import WebKit
@@ -68,3 +69,4 @@ final class GameControllerBridge {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 }
+#endif

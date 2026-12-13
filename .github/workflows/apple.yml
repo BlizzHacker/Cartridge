@@ -1,4 +1,4 @@
-name: Apple apps (iOS, iPadOS and macOS)
+name: Apple apps (iOS, iPadOS, macOS, tvOS and visionOS)
 
 on:
   push:
@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   build:
-    name: Build & test Cartridge (iOS + macOS)
+    name: Build & test Cartridge (iOS + macOS + tvOS + visionOS)
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -41,10 +41,22 @@ jobs:
           cd apple
           xcodebuild -project Cartridge.xcodeproj -scheme CartridgeTests -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
-      - name: Build Cartridge-iOS and Cartridge-macOS (unsigned Release)
+      - name: Build Cartridge for iOS, macOS, tvOS and visionOS (unsigned Release)
         run: |
           cd apple
-          for spec in 'Cartridge-iOS|generic/platform=iOS' 'Cartridge-macOS|generic/platform=macOS'; do
+          sdks=$(xcodebuild -showsdks)
+          specs=('Cartridge-iOS|generic/platform=iOS' 'Cartridge-macOS|generic/platform=macOS')
+          if echo "$sdks" | grep -q 'appletvos'; then
+            specs+=('Cartridge-tvOS|generic/platform=tvOS')
+          else
+            echo "::notice::tvOS SDK not preinstalled on runner; skipping Cartridge-tvOS build"
+          fi
+          if echo "$sdks" | grep -q 'xros'; then
+            specs+=('Cartridge-visionOS|generic/platform=visionOS')
+          else
+            echo "::notice::visionOS SDK not preinstalled on runner; skipping Cartridge-visionOS build"
+          fi
+          for spec in "${specs[@]}"; do
             xcodebuild -project Cartridge.xcodeproj -scheme "${spec%%|*}" -configuration Release \
               -destination "${spec#*|}" CODE_SIGNING_ALLOWED=NO build
           done

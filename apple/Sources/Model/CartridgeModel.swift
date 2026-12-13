@@ -36,4 +36,30 @@ enum CartridgeModel {
         default: return "application/octet-stream"
         }
     }
+
+    /// Normalize a user-entered RomM or ROMarr server URL (defaults to http:// for LAN hosts).
+    static func normalizeServerURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let withScheme: String
+        if trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://") {
+            withScheme = trimmed
+        } else {
+            withScheme = "http://" + trimmed
+        }
+        guard var comps = URLComponents(string: withScheme),
+              let host = comps.host, !host.isEmpty else {
+            return nil
+        }
+        while comps.path.hasSuffix("/") {
+            comps.path.removeLast()
+        }
+        return comps.url
+    }
+
+    /// Build a RomM / ROMarr API endpoint URL safely under a normalized base URL.
+    static func rommAPIURL(base: URL, path: String) -> URL? {
+        let clean = path.hasPrefix("/") ? path : "/" + path
+        return URL(string: clean, relativeTo: base)?.absoluteURL
+    }
 }

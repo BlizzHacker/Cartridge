@@ -1,6 +1,6 @@
 # Cartridge
 
-Browse and play your self-hosted retro game library across **iPhone, iPad, Mac, Xbox, Windows, and Android** with gamepad-first navigation, RomM v5 & ROMarr API pairing, and native controller support.
+Browse and play your self-hosted retro game library across **iPhone, iPad, Mac, Apple TV (tvOS), Apple Vision Pro (visionOS), Xbox, Windows, and Android** with gamepad-first navigation, RomM v5 & ROMarr API pairing, and native controller support.
 
 [![Build Cartridge](https://github.com/BlizzHacker/Cartridge/actions/workflows/shell-msix.yml/badge.svg)](https://github.com/BlizzHacker/Cartridge/actions/workflows/shell-msix.yml)
 [![Apple Build](https://github.com/BlizzHacker/Cartridge/actions/workflows/apple.yml/badge.svg)](https://github.com/BlizzHacker/Cartridge/actions/workflows/apple.yml)
@@ -17,6 +17,8 @@ Browse and play your self-hosted retro game library across **iPhone, iPad, Mac, 
 | Platform | Type | Best Fit | Description & Install |
 |---|---|---|---|
 | **iPhone, iPad & Mac** | Native SwiftUI (`apple/`) | iPhone, iPad, Apple Silicon & Intel Mac | Native `GameController.framework` (MFi, Xbox, DualSense, Switch Pro) at 60 Hz, local loopback server with COOP/COEP for threaded EmulatorJS/WASM cores, and seamless connection to **RomM** or **ROMarr Standalone**. Build via `scripts/apple/generate.sh` or join TestFlight. |
+| **Apple TV (tvOS)** | Native SwiftUI 10-Foot (`Cartridge-tvOS`) | Apple TV 4K & Apple TV HD | Native tvOS Focus Engine cover-art grid, Siri Remote + Bluetooth gamepad (`ExtendedGamepad`/`MicroGamepad`), direct **RomM** / **ROMarr** API library browsing. |
+| **Apple Vision Pro (visionOS)** | Native Spatial SwiftUI (`Cartridge-visionOS`) | Apple Vision Pro | Floating spatial arcade window (`1280×800`), local loopback COOP/COEP server for threaded EmulatorJS/WASM cores, and 60 Hz `GameController.framework` bridge. |
 | **Xbox** | Native UWP (WebView2) + Browser | Xbox Series X\|S & Xbox One | Native controller input, big-screen TV navigation, and EmulatorJS cores. Available on [Microsoft Store (App ID: 9MXC51W17LH4)](https://apps.microsoft.com/detail/9mxc51w17lh4) or via Dev Mode sideload. |
 | **Android** | Native Handheld Client (WebView) | Retro handhelds (Ayn Odin, Retroid Pocket, Anbernic), Android TV, tablets, phones | Gamepad-native fullscreen launcher with analog stick support, cleartext LAN discovery, and intent dispatch to RetroArch, Dolphin, PPSSPP, and NetherSX2. Build via `android/`. |
 | **Windows & Web** | Desktop Shell & Static Web App | PC, Mac, Steam Deck, Browser | Static HTML/CSS/JS frontend that can run standalone, in Electron via [Cartridge for Windows](https://github.com/BlizzHacker/RommForDesktop), or reverse-proxied with your server. |
