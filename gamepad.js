@@ -48,17 +48,25 @@ const GP = (() => {
         }
         prev[name] = down;
       }
-      // left stick → dpad for both UI and raw
+      /* Left stick → dpad for UI navigation ONLY, never for raw/game input.
+       *
+       * Previously this also fired rawHandler, so during stream play a stick
+       * push sent BOTH a synthetic digital dpad press AND the analog axis value
+       * to the stream server — two contradictory inputs for one physical motion.
+       * A game with a 3D camera got a digital "left" every time the player eased
+       * the stick past the deadzone, on top of the analog value it actually needed.
+       *
+       * Raw game input now comes from two clean sources: real button presses
+       * (the BTN loop above, which includes the physical dpad) and the analog
+       * axes reported below via axisHandler. The stick drives menus; the axes
+       * drive games. Never both at once. */
       const ax = p.axes[0] || 0, ay = p.axes[1] || 0;
       const dir = { left: ax < -AXIS_DEAD, right: ax > AXIS_DEAD,
                     up: ay < -AXIS_DEAD, down: ay > AXIS_DEAD };
       for (const d of Object.keys(dir)) {
         if (dir[d] && !axisPrev[d]) {
           heldSince['ax' + d] = t; lastRepeat['ax' + d] = t;
-          if (rawHandler) rawHandler(d, true);
           if (uiHandler) uiHandler(d);
-        } else if (!dir[d] && axisPrev[d]) {
-          if (rawHandler) rawHandler(d, false);
         } else if (dir[d] && uiHandler
                    && t - heldSince['ax' + d] > REPEAT_DELAY
                    && t - lastRepeat['ax' + d] > REPEAT_RATE) {

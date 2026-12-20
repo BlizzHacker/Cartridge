@@ -539,18 +539,32 @@ function countIfThirdParty(url) {
   const nativeGetGamepads = navigator.getGamepads
     ? navigator.getGamepads.bind(navigator) : () => [];
 
+  /* Cache the synthesized Gamepad keyed on the host state object.
+   *
+   * The host only posts when state changes (GamepadBridge.cs: "Only send on
+   * change"), so `live` is a new object reference exactly when the pad state
+   * changed. Building a fresh Gamepad with performance.now() on EVERY poll gave
+   * every call a new timestamp even when nothing moved — and EmulatorJS uses
+   * timestamp deltas for edge detection, so a constantly-advancing timestamp on
+   * a stationary stick registered as phantom input. Cache the result; a new
+   * `live` reference invalidates it. */
+  let cachedState = null, cachedPad = null;
+
   function asGamepad(s) {
+    if (s === cachedState && cachedPad) return cachedPad;
     const buttons = (s.buttons || []).map(b => {
       const pressed = typeof b === 'object' ? !!b.pressed : !!b;
       return { pressed, touched: pressed, value: pressed ? 1 : 0 };
     });
-    return {
+    cachedState = s;
+    cachedPad = {
       id: PAD_ID, index: 0, connected: true, mapping: 'standard',
       timestamp: performance.now(),
       axes: (s.axes || []).slice(0, 4),
       buttons,
       hapticActuators: [], vibrationActuator: null,
     };
+    return cachedPad;
   }
 
   Object.defineProperty(navigator, 'getGamepads', {
