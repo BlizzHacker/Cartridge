@@ -31,7 +31,7 @@ const GRID_COLS = 8;          // must match grid-template-columns in style.css
  * about 1.2 MB and ~1s, after which the rest streams in behind the player
  * while they are already looking at box art. */
 const PAGE_SIZE = 72;
-let currentGame = null, quitHold = 0, activeStateId = null, blobUrls = [];
+let currentGame = null, activeStateId = null, blobUrls = [];
 // Non-empty once a save-state upload has failed this session, so Diagnostics can
 // report it and the on-screen warning fires once rather than every save.
 let saveStateTrouble = '';
@@ -1013,17 +1013,7 @@ function flashLocalNotice(text, ms) {
 // True once EmulatorJS has actually started a game. Until then B means "back"
 // (the loading and error messages say so); after, B belongs to the game.
 let localPlaying = false;
-
-function armLocalQuitWatcher() {
-  let heldSince = 0;
-  const iv = setInterval(() => {
-    if (view !== 'local') { clearInterval(iv); return; }
-    if (GP.isHeld('select') && GP.isHeld('start')) {
-      if (!heldSince) heldSince = Date.now();
-      else if (Date.now() - heldSince > 1000) { releaseBlobs(); location.reload(); }
-    } else heldSince = 0;
-  }, 100);
-}
+let stopLocalQuitWatch = null;
 
 /* The URL to load EmulatorJS's loader.js from.
  *
@@ -1067,7 +1057,12 @@ async function startLocal(p, g) {
   const overlay = $('local-overlay');
   overlay.classList.remove('hidden');
   $('local-msg').textContent = 'Loading ' + (g.name || g.fs_name) + '…';
-  armLocalQuitWatcher();
+  if (stopLocalQuitWatch) stopLocalQuitWatch();
+  stopLocalQuitWatch = GP.onQuitHold(() => {
+    if (view !== 'local') return;
+    releaseBlobs();
+    location.reload();
+  });
   localPlaying = false;
 
   let romUrl, stateUrl = null;
@@ -1235,15 +1230,16 @@ GP.onUI(btn => {
 GP.onRaw((btn, pressed) => {
   if (view !== 'stream') return;
   RTC.sendInput(btn, pressed);
-  if (GP.isHeld('start') && GP.isHeld('select')) {
-    if (!quitHold) quitHold = Date.now();
-    else if (Date.now() - quitHold > 1000) {
-      quitHold = 0;
-      RTC.stop(() => {});
-      show('library');
-      renderGrid();
-    }
-  } else quitHold = 0;
+});
+
+// Stream-tier quit gesture. Same Menu+View hold as local play, same helper.
+// Registered once at boot; the callback checks the view so it only acts while
+// a stream is actually on screen.
+GP.onQuitHold(() => {
+  if (view !== 'stream') return;
+  RTC.stop(() => {});
+  show('library');
+  renderGrid();
 });
 
 /* ------------------------------------------------------------------ boot */

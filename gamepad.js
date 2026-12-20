@@ -12,7 +12,17 @@ const GP = (() => {
   let rawHandler = null;     // (btnName, pressed) => void, edges only
   let axisHandler = null;    // (axes[4]) => void, on change only
   let axesPrev = null;
-  const AXIS_DEAD = 0.45;
+  /* Stick deadzone for UI navigation synthesis.
+   *
+   * Was 0.45 — the stick had to travel nearly half its range before menus
+   * responded, which made navigation feel broken on a console where the stick
+   * is the primary input. 0.25 matches what most game UIs use: responsive
+   * enough that a gentle push registers, high enough that normal stick drift
+   * on a resting controller doesn't fire phantom presses.
+   *
+   * This only affects the stick→dpad synthesis for menus. Raw analog values
+   * sent to games via axisHandler are the full, unfiltered axis data. */
+  const AXIS_DEAD = 0.25;
   const axisPrev = { up:false, down:false, left:false, right:false };
 
   // Input can arrive two ways. In a browser it is the Gamepad API. Inside a
@@ -105,6 +115,34 @@ const GP = (() => {
     if (n && uiHandler) { e.preventDefault(); uiHandler(n); }
   });
 
+  /* Hold Menu+View (Start+Select) for `ms` to fire `fn`.
+   *
+   * This gesture is the universal "quit the game" escape hatch. B cannot be
+   * used — on Xbox the shell claims it as the system back gesture (letting it
+   * through unhandled closes the app), and on Android the OS owns it. No game
+   * uses Menu+View simultaneously, so it is safe to reserve.
+   *
+   * Previously implemented three separate times (app.js local watcher, app.js
+   * stream raw handler, Android stream_player.html). Those could — and did —
+   * drift apart in timing and reset behaviour. One implementation here; all
+   * consumers share it.
+   *
+   * Returns a stop function. The callback fires at most once per hold — it
+   * will not re-fire until both buttons are released and pressed again. */
+  function onQuitHold(fn, ms) {
+    ms = ms || 1000;
+    let heldSince = 0, fired = false;
+    const iv = setInterval(() => {
+      const both = isHeld('select') && isHeld('start');
+      if (!both) { heldSince = 0; fired = false; return; }
+      if (fired) return;
+      const now = Date.now();
+      if (!heldSince) { heldSince = now; return; }
+      if (now - heldSince >= ms) { fired = true; fn(); }
+    }, 100);
+    return () => clearInterval(iv);
+  }
+
   return {
     onUI(fn) { uiHandler = fn; },
     triggerUI(btn) { if (uiHandler) uiHandler(btn); },
@@ -113,6 +151,7 @@ const GP = (() => {
     // is on screen.
     onAxes(fn) { axisHandler = fn; axesPrev = null; },
     isHeld(name) { return !!prev[name]; },
+    onQuitHold,
     // Called by the native host bridge, ~60 Hz. Pass null to hand control back
     // to the Gamepad API. `buttons` may be booleans or {pressed} objects.
     setHostState(s) {
