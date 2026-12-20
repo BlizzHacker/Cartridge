@@ -32,6 +32,25 @@ const GP = (() => {
   // either way, so nothing downstream cares which one is live.
   let hostState = null;
 
+  /* Quit-hold registrations, keyed by an incrementing id.
+   *
+   * Detected inside poll() at 60Hz rather than a separate setInterval at 10Hz.
+   * CodeRabbit flagged two bugs with the interval approach on PR #21:
+   *
+   *   1. Disconnect: poll() skipped the button loop when no pad was present,
+   *      leaving prev[] frozen at its last values. If Menu+View were held
+   *      when the controller disconnected, prev[] kept reading true and
+   *      the quit could fire after disconnect. Fixed by clearing prev[] in
+   *      the else branch below.
+   *
+   *   2. Release between samples: a 100ms interval can miss a release+
+   *      re-press that happens between ticks, so heldSince never reset and
+   *      the quit fired prematurely. At 60Hz, poll() sees every release
+   *      edge and resets the timer immediately.
+   */
+  const quitHolds = new Map();
+  let quitHoldSeq = 0;
+
   function pad() {
     if (hostState) return hostState;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -98,7 +117,28 @@ const GP = (() => {
           axisHandler(now);
         }
       }
+    } else {
+      /* No controller connected. Clear all held state so prev[] reads false
+       * and any pending quit hold is cancelled. Without this, prev[]
+       * keeps its last values — if Menu+View were held at disconnect, the
+       * quit gesture would fire after the controller was already gone.
+       * (CodeRabbit finding on PR #21.) */
+      for (const name of Object.keys(prev)) prev[name] = false;
+      for (const d of Object.keys(axisPrev)) axisPrev[d] = false;
     }
+
+    /* Quit-hold detection, processed every frame at 60Hz rather than on a
+     * separate 100ms interval. This catches release edges that a slower
+     * sampler would miss — a release+re-press between interval ticks would
+     * otherwise leave the hold timer running and fire the quit early. */
+    for (const qh of quitHolds.values()) {
+      const both = prev['select'] && prev['start'];
+      if (!both) { qh.heldSince = 0; qh.fired = false; continue; }
+      if (qh.fired) continue;
+      if (!qh.heldSince) { qh.heldSince = t; continue; }
+      if (t - qh.heldSince >= qh.ms) { qh.fired = true; qh.fn(); }
+    }
+
     requestAnimationFrame(poll);
   }
   requestAnimationFrame(poll);
@@ -115,13 +155,6 @@ const GP = (() => {
     if (n && uiHandler) { e.preventDefault(); uiHandler(n); }
   });
 
-  // Defined as a standalone function (not just a method on the returned
-  // object) because onQuitHold's interval callback references it. If isHeld
-  // only existed on the returned object, the callback's free-variable
-  // reference would throw ReferenceError every 100ms and the quit gesture
-  // would never fire. CodeRabbit caught this on PR #21.
-  function isHeld(name) { return !!prev[name]; }
-
   /* Hold Menu+View (Start+Select) for `ms` to fire `fn`.
    *
    * This gesture is the universal "quit the game" escape hatch. B cannot be
@@ -134,20 +167,14 @@ const GP = (() => {
    * drift apart in timing and reset behaviour. One implementation here; all
    * consumers share it.
    *
-   * Returns a stop function. The callback fires at most once per hold — it
-   * will not re-fire until both buttons are released and pressed again. */
+   * Detection runs inside poll() at 60Hz, not on a separate interval — see
+   * the quitHolds comment above for why. Returns a stop function. The
+   * callback fires at most once per hold — it will not re-fire until both
+   * buttons are released and pressed again. */
   function onQuitHold(fn, ms) {
-    ms = ms || 1000;
-    let heldSince = 0, fired = false;
-    const iv = setInterval(() => {
-      const both = isHeld('select') && isHeld('start');
-      if (!both) { heldSince = 0; fired = false; return; }
-      if (fired) return;
-      const now = Date.now();
-      if (!heldSince) { heldSince = now; return; }
-      if (now - heldSince >= ms) { fired = true; fn(); }
-    }, 100);
-    return () => clearInterval(iv);
+    const id = ++quitHoldSeq;
+    quitHolds.set(id, { fn, ms: ms || 1000, heldSince: 0, fired: false });
+    return () => quitHolds.delete(id);
   }
 
   return {
@@ -157,7 +184,6 @@ const GP = (() => {
     // Pass null to stop reporting; the stream view turns this on only while it
     // is on screen.
     onAxes(fn) { axisHandler = fn; axesPrev = null; },
-    isHeld,
     onQuitHold,
     // Called by the native host bridge, ~60 Hz. Pass null to hand control back
     // to the Gamepad API. `buttons` may be booleans or {pressed} objects.
