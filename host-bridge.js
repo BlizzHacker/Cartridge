@@ -567,6 +567,23 @@ function countIfThirdParty(url) {
     return cachedPad;
   }
 
+  /* A Gamepad-shaped object for the disconnect event.
+   *
+   * The Gamepad API spec says GamepadEvent.gamepad is a Gamepad. Passing a
+   * plain {index, id} object meant any consumer reading e.gamepad.buttons or
+   * e.gamepad.axes on disconnect got undefined and threw. This mirrors the
+   * full shape asGamepad produces, with connected:false and empty inputs. */
+  function disconnectedPad() {
+    return {
+      id: PAD_ID, index: 0, connected: false, mapping: 'standard',
+      timestamp: performance.now(),
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, () =>
+        ({ pressed: false, touched: false, value: 0 })),
+      hapticActuators: [], vibrationActuator: null,
+    };
+  }
+
   Object.defineProperty(navigator, 'getGamepads', {
     configurable: true,
     value: () => (live ? [asGamepad(live)] : nativeGetGamepads()),
@@ -589,7 +606,7 @@ function countIfThirdParty(url) {
     // and the host can answer with state before a later script has defined GP.
     if (typeof GP !== 'undefined') GP.setHostState(live);
     if (!had && live) announce('gamepadconnected', asGamepad(live));
-    else if (had && !live) announce('gamepaddisconnected', { index: 0, id: PAD_ID });
+    else if (had && !live) announce('gamepaddisconnected', disconnectedPad());
   });
 
   // Tell the host we are ready to receive input. Until this arrives the shell

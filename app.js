@@ -1174,8 +1174,19 @@ async function startLocal(p, g) {
 // an EMPTY slot, so a player who reassigns controllers in EmulatorJS's own
 // settings is never overridden. Self-terminating: it stops on the first
 // successful bind, when local play ends, or after a bounded wait.
+//
+// The bound is 2 minutes (1200 × 100ms), not the original 15 seconds.
+// EmulatorJS core downloads range from 10–50MB, and on a slow LAN connection
+// or a busy home server the core can take 30–60+ seconds to download and
+// initialize. The old 15s timeout meant the pad was never bound on slow
+// connections — the game loaded and sat there unresponsive with no error,
+// because the polling had already given up. Two minutes is generous enough
+// for any realistic home server scenario while still being bounded so a
+// genuinely broken load doesn't poll forever. All exits from the local view
+// reload the page, so the interval is always cleaned up on quit.
 function bindHostPadToPlayerOne() {
   let tries = 0;
+  const MAX_TRIES = 1200;          // 2 minutes at 100ms intervals
   const iv = setInterval(() => {
     tries++;
     try {
@@ -1190,7 +1201,7 @@ function bindHostPadToPlayerOne() {
         clearInterval(iv);
       }
     } catch (_) { /* keep polling until the emulator is up */ }
-    if (view !== 'local' || tries > 150) clearInterval(iv);
+    if (view !== 'local' || tries > MAX_TRIES) clearInterval(iv);
   }, 100);
 }
 
