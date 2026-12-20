@@ -115,6 +115,13 @@ const GP = (() => {
     if (n && uiHandler) { e.preventDefault(); uiHandler(n); }
   });
 
+  // Defined as a standalone function (not just a method on the returned
+  // object) because onQuitHold's interval callback references it. If isHeld
+  // only existed on the returned object, the callback's free-variable
+  // reference would throw ReferenceError every 100ms and the quit gesture
+  // would never fire. CodeRabbit caught this on PR #21.
+  function isHeld(name) { return !!prev[name]; }
+
   /* Hold Menu+View (Start+Select) for `ms` to fire `fn`.
    *
    * This gesture is the universal "quit the game" escape hatch. B cannot be
@@ -150,7 +157,7 @@ const GP = (() => {
     // Pass null to stop reporting; the stream view turns this on only while it
     // is on screen.
     onAxes(fn) { axisHandler = fn; axesPrev = null; },
-    isHeld(name) { return !!prev[name]; },
+    isHeld,
     onQuitHold,
     // Called by the native host bridge, ~60 Hz. Pass null to hand control back
     // to the Gamepad API. `buttons` may be booleans or {pressed} objects.
