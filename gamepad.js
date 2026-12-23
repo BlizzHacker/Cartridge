@@ -186,13 +186,24 @@ const GP = (() => {
     onAxes(fn) { axisHandler = fn; axesPrev = null; },
     onQuitHold,
     // Called by the native host bridge, ~60 Hz. Pass null to hand control back
-    // to the Gamepad API. `buttons` may be booleans or {pressed} objects.
+    // to the Gamepad API. `buttons` may be booleans, numbers (analog triggers,
+    // 0.0–1.0), or {pressed} objects.
     setHostState(s) {
       if (!s) { hostState = null; return; }
       hostState = {
         connected: true,
-        buttons: (s.buttons || []).map(
-          b => (typeof b === 'object' ? b : { pressed: !!b })),
+        buttons: (s.buttons || []).map(b => {
+          if (typeof b === 'object') return b;
+          /* Triggers arrive as analog numbers from GamepadBridge.cs. Derive
+           * .pressed at the 0.5 threshold so poll() and the quit-gesture
+           * detection see the same edge behaviour as a digital button, while
+           * .value carries the continuous reading for games that want it. */
+          if (typeof b === 'number') {
+            const v = Math.max(0, Math.min(1, b));
+            return { pressed: v > 0.5, value: v };
+          }
+          return { pressed: !!b, value: b ? 1 : 0 };
+        }),
         axes: s.axes || [],
       };
     },

@@ -348,6 +348,19 @@ namespace RommForXbox.Shell
                     }
                     catch (Exception) { }
                     break;
+
+                case "vibrate":
+                    // Rumble request from the page's GamepadHapticActuator.
+                    // strongMagnitude → left motor, weakMagnitude → right motor.
+                    // Values are clamped in GamepadBridge.SetVibration.
+                    try
+                    {
+                        var left = obj.GetNamedNumber("leftMotor", 0.0);
+                        var right = obj.GetNamedNumber("rightMotor", 0.0);
+                        _pads.SetVibration(left, right);
+                    }
+                    catch (Exception) { }
+                    break;
             }
         }
     }

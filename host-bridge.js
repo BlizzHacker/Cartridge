@@ -550,9 +550,72 @@ function countIfThirdParty(url) {
    * `live` reference invalidates it. */
   let cachedState = null, cachedPad = null;
 
+  /* Vibration actuator backed by the native shell.
+   *
+   * The Gamepad API's GamepadHapticActuator.playEffect('dual-rumble', params)
+   * maps to Windows.Gaming.Input.Gamepad.Vibration: strongMagnitude drives the
+   * left (low-frequency) motor, weakMagnitude the right (high-frequency) motor.
+   * The request crosses to the shell as a "vibrate" web message, which
+   * GamepadBridge.SetVibration applies to the current pad.
+   *
+   * duration is honoured client-side with a timeout that zeroes the motors —
+   * the shell has no timer of its own, and a game that fires a 200ms rumble
+   * without a stop would otherwise rumble until the next effect or disconnect.
+   * startDelay is not supported (the shell applies values immediately); games
+   * that need it schedule their own delays.
+   *
+   * This is best-effort: if the shell is not present (plain browser) or the
+   * message fails to send, playEffect resolves successfully and does nothing.
+   * Rumble must never break the input path. */
+  let vibrationTimer = null;
+  function makeVibrationActuator() {
+    return {
+      type: 'dual-rumble',
+      playEffect(type, params) {
+        if (type !== 'dual-rumble' || !params) return Promise.resolve('complete');
+        const wv = window.chrome && window.chrome.webview;
+        if (!wv) return Promise.resolve('complete');
+        const strong = Math.max(0, Math.min(1, params.strongMagnitude || 0));
+        const weak = Math.max(0, Math.min(1, params.weakMagnitude || 0));
+        const duration = Math.max(0, params.duration || 0);
+        try {
+          wv.postMessage({ t: 'vibrate', leftMotor: strong, rightMotor: weak });
+        } catch (_) { return Promise.resolve('complete'); }
+        if (vibrationTimer) clearTimeout(vibrationTimer);
+        if (duration > 0) {
+          vibrationTimer = setTimeout(() => {
+            try { wv.postMessage({ t: 'vibrate', leftMotor: 0, rightMotor: 0 }); }
+            catch (_) { /* shell gone; nothing to stop */ }
+            vibrationTimer = null;
+          }, duration);
+        }
+        return Promise.resolve('complete');
+      },
+      reset() {
+        if (vibrationTimer) { clearTimeout(vibrationTimer); vibrationTimer = null; }
+        const wv = window.chrome && window.chrome.webview;
+        if (wv) {
+          try { wv.postMessage({ t: 'vibrate', leftMotor: 0, rightMotor: 0 }); }
+          catch (_) { /* shell gone */ }
+        }
+        return Promise.resolve('complete');
+      },
+    };
+  }
+
   function asGamepad(s) {
     if (s === cachedState && cachedPad) return cachedPad;
     const buttons = (s.buttons || []).map(b => {
+      /* Triggers arrive as analog numbers (0.0–1.0) from GamepadBridge.cs;
+       * digital buttons arrive as booleans. The Gamepad API exposes both
+       * .pressed (boolean, thresholded) and .value (continuous 0.0–1.0) on
+       * every button, so a numeric entry carries the analog value through
+       * while deriving .pressed at the standard 0.5 threshold. */
+      if (typeof b === 'number') {
+        const v = Math.max(0, Math.min(1, b));
+        const pressed = v > 0.5;
+        return { pressed, touched: v > 0, value: v };
+      }
       const pressed = typeof b === 'object' ? !!b.pressed : !!b;
       return { pressed, touched: pressed, value: pressed ? 1 : 0 };
     });
@@ -562,7 +625,8 @@ function countIfThirdParty(url) {
       timestamp: performance.now(),
       axes: (s.axes || []).slice(0, 4),
       buttons,
-      hapticActuators: [], vibrationActuator: null,
+      hapticActuators: [],
+      vibrationActuator: makeVibrationActuator(),
     };
     return cachedPad;
   }
@@ -580,7 +644,8 @@ function countIfThirdParty(url) {
       axes: [0, 0, 0, 0],
       buttons: Array.from({ length: 16 }, () =>
         ({ pressed: false, touched: false, value: 0 })),
-      hapticActuators: [], vibrationActuator: null,
+      hapticActuators: [],
+      vibrationActuator: makeVibrationActuator(),
     };
   }
 

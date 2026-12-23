@@ -26,6 +26,7 @@ namespace RommForXbox.Shell
         private bool _posting;
         private string _lastPayload;
         private bool _lastConnected;
+        private Gamepad _currentPad;
 
         public void Start(CoreWebView2 web)
         {
@@ -65,6 +66,7 @@ namespace RommForXbox.Shell
             var pad = Gamepad.Gamepads.FirstOrDefault();
             if (pad == null)
             {
+                _currentPad = null;
                 if (_lastConnected)
                 {
                     _lastConnected = false;
@@ -74,6 +76,7 @@ namespace RommForXbox.Shell
                 return;
             }
 
+            _currentPad = pad;
             _lastConnected = true;
             var payload = Serialize(pad.GetCurrentReading());
             // Only send on change. Holding a button otherwise posts an identical
@@ -83,38 +86,74 @@ namespace RommForXbox.Shell
             Post(payload);
         }
 
+        /// <summary>
+        /// Apply rumble to the current controller. Called when the page sends a
+        /// "vibrate" message (from GamepadHapticActuator.playEffect in JS).
+        ///
+        /// Windows.Gaming.Input exposes four motors (left/right motor and
+        /// left/right trigger); the Gamepad API's "dual-rumble" effect maps
+        /// strongMagnitude → left motor (low-frequency) and weakMagnitude →
+        /// right motor (high-frequency). Trigger motors are not exposed through
+        /// the standard Gamepad API mapping and are left at zero.
+        ///
+        /// All values are clamped to 0.0–1.0. A null pad or a pad that does not
+        /// support vibration is silently ignored — rumble is a nicety, never a
+        /// reason to disrupt the input path.
+        /// </summary>
+        public void SetVibration(double leftMotor, double rightMotor)
+        {
+            var pad = _currentPad;
+            if (pad == null) return;
+            try
+            {
+                pad.Vibration = new GamepadVibration
+                {
+                    LeftMotor = Math.Max(0.0, Math.Min(1.0, leftMotor)),
+                    RightMotor = Math.Max(0.0, Math.Min(1.0, rightMotor)),
+                    LeftTrigger = 0.0,
+                    RightTrigger = 0.0,
+                };
+            }
+            catch (Exception)
+            {
+                // Pad disconnected between reading _currentPad and setting
+                // Vibration, or the pad does not support rumble. Either way,
+                // nothing to do.
+            }
+        }
+
         private static string Serialize(GamepadReading r)
         {
             var b = r.Buttons;
             bool Down(GamepadButtons flag) => (b & flag) == flag;
+            string B(bool v) => v ? "true" : "false";
 
-            // Standard Gamepad mapping order.
-            var buttons = new[]
-            {
-                Down(GamepadButtons.A),
-                Down(GamepadButtons.B),
-                Down(GamepadButtons.X),
-                Down(GamepadButtons.Y),
-                Down(GamepadButtons.LeftShoulder),
-                Down(GamepadButtons.RightShoulder),
-                r.LeftTrigger > 0.5,
-                r.RightTrigger > 0.5,
-                Down(GamepadButtons.View),        // "select"
-                Down(GamepadButtons.Menu),        // "start"
-                Down(GamepadButtons.LeftThumbstick),
-                Down(GamepadButtons.RightThumbstick),
-                Down(GamepadButtons.DPadUp),
-                Down(GamepadButtons.DPadDown),
-                Down(GamepadButtons.DPadLeft),
-                Down(GamepadButtons.DPadRight),
-            };
-
+            /* Triggers are sent as analog values (0.0–1.0), not booleans.
+             *
+             * The old code thresholded them at 0.5, which made every trigger
+             * digital-only: a racing game got full brake the moment the trigger
+             * passed halfway and nothing below it. The Gamepad API exposes
+             * trigger value as a continuous 0.0–1.0 on buttons[6].value and
+             * buttons[7].value, with .pressed derived from a threshold. Sending
+             * the raw value lets the JS side reconstruct both. Digital buttons
+             * stay as booleans — only the two triggers carry analog data. */
             var sb = new StringBuilder("{\"t\":\"pad\",\"connected\":true,\"buttons\":[");
-            for (var i = 0; i < buttons.Length; i++)
-            {
-                if (i > 0) sb.Append(',');
-                sb.Append(buttons[i] ? "true" : "false");
-            }
+            sb.Append(B(Down(GamepadButtons.A))).Append(',')
+              .Append(B(Down(GamepadButtons.B))).Append(',')
+              .Append(B(Down(GamepadButtons.X))).Append(',')
+              .Append(B(Down(GamepadButtons.Y))).Append(',')
+              .Append(B(Down(GamepadButtons.LeftShoulder))).Append(',')
+              .Append(B(Down(GamepadButtons.RightShoulder))).Append(',')
+              .Append(Num(r.LeftTrigger)).Append(',')     // analog, not bool
+              .Append(Num(r.RightTrigger)).Append(',')    // analog, not bool
+              .Append(B(Down(GamepadButtons.View))).Append(',')
+              .Append(B(Down(GamepadButtons.Menu))).Append(',')
+              .Append(B(Down(GamepadButtons.LeftThumbstick))).Append(',')
+              .Append(B(Down(GamepadButtons.RightThumbstick))).Append(',')
+              .Append(B(Down(GamepadButtons.DPadUp))).Append(',')
+              .Append(B(Down(GamepadButtons.DPadDown))).Append(',')
+              .Append(B(Down(GamepadButtons.DPadLeft))).Append(',')
+              .Append(B(Down(GamepadButtons.DPadRight)));
             // The Gamepad API's Y axis points the opposite way to
             // Windows.Gaming.Input: stick up is -1 there and +1 here.
             sb.Append("],\"axes\":[")

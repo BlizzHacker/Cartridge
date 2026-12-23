@@ -972,7 +972,12 @@ function renderGrid() {
 }
 
 function libraryInput(btn) {
-  if (btn === 'y') { setupIdx = 0; show('setup'); return renderSetup(''); }
+  /* B goes back to setup, same as Y. On Xbox the shell claims B at the key
+   * level (so the system back gesture cannot close the app mid-browse), but
+   * the button still reaches the page through GamepadBridge. Leaving it
+   * unhandled here made B a dead button on the library — the one screen where
+   * the user spends the most time — with no way back except Y. */
+  if (btn === 'b' || btn === 'y') { setupIdx = 0; show('setup'); return renderSetup(''); }
   if (!platforms.length) return;
   if (btn === 'l1') { platIdx = (platIdx + platforms.length - 1) % platforms.length; return loadGames(); }
   if (btn === 'r1') { platIdx = (platIdx + 1) % platforms.length; return loadGames(); }
