@@ -37,6 +37,34 @@ const RTC = (() => {
         }
       };
       channel = pc.createDataChannel('input', { ordered: true });
+
+      /* Incoming messages from the stream server. Currently only rumble
+       * commands: the server sends {"rumble":{index,leftMotor,rightMotor}}
+       * when the emulated game triggers force feedback, and we forward it to
+       * the native shell, which applies it to the physical controller.
+       *
+       * The server side of this (sending rumble commands) requires a
+       * RommStreamServer update — without it, no messages arrive and this
+       * handler is dormant. The client side is ready now.
+       *
+       * All handling is defensive: a malformed message or a missing shell
+       * must never break the input path. */
+      channel.onmessage = e => {
+        try {
+          const m = JSON.parse(e.data);
+          if (!m || !m.rumble) return;
+          const r = m.rumble;
+          const wv = window.chrome && window.chrome.webview;
+          if (!wv) return;             // plain browser — no shell to rumble
+          wv.postMessage({
+            t: 'vibrate',
+            index: typeof r.index === 'number' ? r.index : 0,
+            leftMotor: Math.max(0, Math.min(1, r.leftMotor || 0)),
+            rightMotor: Math.max(0, Math.min(1, r.rightMotor || 0)),
+          });
+        } catch (_) { /* malformed message; ignore */ }
+      };
+
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
 
@@ -85,9 +113,14 @@ const RTC = (() => {
     }
   }
 
-  /* Analog sticks, sent as a batch when they change. Digital-only input makes
-   * anything with a 3D camera unplayable, so the server maps these onto a
-   * virtual pad rather than onto key presses. */
+  /* Analog sticks + triggers, sent as a batch when they change. Digital-only
+   * input makes anything with a 3D camera unplayable, so the server maps these
+   * onto a virtual pad rather than onto key presses.
+   *
+   * The array is 6 elements: [lx, ly, rx, ry, leftTrigger, rightTrigger].
+   * Elements 0–3 are the analog sticks; elements 4–5 are the analog trigger
+   * values (0.0–1.0). Servers that only read the first four are unaffected;
+   * servers that read all six get proportional triggers for racing games. */
   function sendAxes(axes) {
     if (channel && channel.readyState === 'open') {
       channel.send(JSON.stringify({ axes }));

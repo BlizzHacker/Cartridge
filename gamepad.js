@@ -105,13 +105,24 @@ const GP = (() => {
         axisPrev[d] = dir[d];
       }
 
-      /* Raw stick values, for the stream tier. The dpad synthesis above is what
-       * menus need, but a game with a 3D camera needs the actual axis — so this
-       * reports the full value and lets the consumer decide. Quantised to 1/100
-       * and only sent on change, or an idle stick would post 60 messages a
-       * second down the data channel. */
+      /* Raw stick values + analog triggers, for the stream tier. The dpad
+       * synthesis above is what menus need, but a game with a 3D camera needs
+       * the actual axis — so this reports the full value and lets the consumer
+       * decide. Quantised to 1/100 and only sent on change, or an idle stick
+       * would post 60 messages a second down the data channel.
+       *
+       * The array is SIX elements: [lx, ly, rx, ry, leftTrigger, rightTrigger].
+       * The first four are the analog sticks (same as before). The last two are
+       * the analog trigger values from buttons[6].value and buttons[7].value —
+       * without these, racing games streamed from the server get digital-only
+       * brake and accelerator. Servers that only read axes[0..3] are unaffected;
+       * servers that read axes[4..5] get proportional triggers for the first
+       * time. */
       if (axisHandler) {
         const now = [0, 1, 2, 3].map(i => Math.round((p.axes[i] || 0) * 100) / 100);
+        const lt = p.buttons && p.buttons[6] ? (p.buttons[6].value || 0) : 0;
+        const rt = p.buttons && p.buttons[7] ? (p.buttons[7].value || 0) : 0;
+        now.push(Math.round(lt * 100) / 100, Math.round(rt * 100) / 100);
         if (!axesPrev || now.some((v, i) => v !== axesPrev[i])) {
           axesPrev = now;
           axisHandler(now);
@@ -182,7 +193,9 @@ const GP = (() => {
     triggerUI(btn) { if (uiHandler) uiHandler(btn); },
     onRaw(fn) { rawHandler = fn; },
     // Pass null to stop reporting; the stream view turns this on only while it
-    // is on screen.
+    // is on screen. The callback receives a 6-element array:
+    // [leftStickX, leftStickY, rightStickX, rightStickY, leftTrigger, rightTrigger]
+    // Triggers are 0.0–1.0 analog values from buttons[6] and buttons[7].
     onAxes(fn) { axisHandler = fn; axesPrev = null; },
     onQuitHold,
     // Called by the native host bridge, ~60 Hz. Pass null to hand control back

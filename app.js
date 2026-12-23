@@ -470,12 +470,15 @@ function noteFailure(what, e) {
 function gamepadSummary() {
   const pads = (navigator.getGamepads ? [...navigator.getGamepads()] : [])
     .filter(Boolean);
-  if (GP.usingHost) {
-    const p = pads[0];
-    return 'via native host' + (p ? ' (' + p.id + ')' : '');
-  }
-  if (pads.length) return 'via Gamepad API (' + pads[0].id + ')';
-  return 'not detected';
+  if (!pads.length) return 'not detected';
+  const source = GP.usingHost ? 'native host' : 'Gamepad API';
+  if (pads.length === 1) return `via ${source} (${pads[0].id})`;
+  /* List every connected controller, not just the first. With multi-pad
+   * support in GamepadBridge.cs, a second controller that does not appear
+   * here means the shell is not sending its state — the first thing to
+   * check when player 2's pad does nothing in a game. */
+  const names = pads.map((p, i) => `[${p.index}] ${p.id}`).join(', ');
+  return `${pads.length} via ${source}: ${names}`;
 }
 
 /* Result of the last real bridge round trip, shown in Diagnostics. */
