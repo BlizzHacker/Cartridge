@@ -516,8 +516,6 @@ async function renderDiag(status) {
     // which makes the single most load-bearing fact on this screen a constant.
     ['Native http bridge', HOST.present ? bridgeProof : 'n/a'],
     ['Controller', gamepadSummary()],
-    ['Gamepads seen', String((navigator.getGamepads
-      ? [...navigator.getGamepads()] : []).filter(Boolean).length)],
     ['RomM server', server || 'not set'],
     ['Reaches server by', server
       ? (HOST.needsNative && HOST.needsNative(server) ? 'native http bridge'
@@ -1172,28 +1170,46 @@ async function startLocal(p, g) {
   // event fires before those labels are built and the pad is left detected but
   // unassigned: gamepadSelection stays empty, so not one button reaches the
   // running game. That is the "controller does nothing once a game loads" bug.
-  // Bind the first pad to player 1 as soon as the emulator and the pad are
-  // both live.
-  bindHostPadToPlayerOne();
+  // Bind all pads to their player slots as soon as the emulator and pads are
+  // both live. Pads that connect mid-game are handled by the gamepadconnected
+  // listener below.
+  bindAllPadsToPlayers();
 }
 
-// Poll until EmulatorJS and pads are both up, then, for each connected pad,
-// if EmulatorJS has not already claimed it for a player, claim it for the
-// player matching its index. Only ever fills EMPTY slots, so a player who
-// reassigns controllers in EmulatorJS's own settings is never overridden.
-// Self-terminating: it stops when all pads are bound, when local play ends,
-// or after a bounded wait.
-//
-// The bound is 2 minutes (1200 × 100ms), not the original 15 seconds.
-// EmulatorJS core downloads range from 10–50MB, and on a slow LAN connection
-// or a busy home server the core can take 30–60+ seconds to download and
-// initialize. The old 15s timeout meant the pad was never bound on slow
-// connections — the game loaded and sat there unresponsive with no error,
-// because the polling had already given up. Two minutes is generous enough
-// for any realistic home server scenario while still being bounded so a
-// genuinely broken load doesn't poll forever. All exits from the local view
-// reload the page, so the interval is always cleaned up on quit.
-function bindHostPadToPlayerOne() {
+/* Bind a single pad to its player slot in EmulatorJS. Only ever fills an
+ * EMPTY slot, so a player who reassigns controllers in EmulatorJS's own
+ * settings is never overridden. Returns true if the pad was bound (or was
+ * already bound), false if the emulator is not ready yet. */
+function bindPadToPlayer(pad) {
+  const e = window.EJS_emulator;
+  if (!e || !e.gamepad || !Array.isArray(e.gamepadSelection)) return false;
+  const idx = pad.index;
+  if (idx == null || idx < 0) return false;
+  if (!e.gamepadSelection[idx]) {
+    e.gamepadSelection[idx] = pad.id + '_' + pad.index;
+    if (typeof e.updateGamepadLabels === 'function') e.updateGamepadLabels();
+  }
+  return true;
+}
+
+/* Poll until EmulatorJS and pads are both up, then bind every connected pad
+ * to the player slot matching its index. Only ever fills EMPTY slots, so a
+ * player who reassigns controllers in EmulatorJS's own settings is never
+ * overridden.
+ *
+ * The bound is 2 minutes (1200 × 100ms), not the original 15 seconds.
+ * EmulatorJS core downloads range from 10–50MB, and on a slow LAN connection
+ * or a busy home server the core can take 30–60+ seconds to download and
+ * initialize. The old 15s timeout meant the pad was never bound on slow
+ * connections — the game loaded and sat there unresponsive with no error,
+ * because the polling had already given up. Two minutes is generous enough
+ * for any realistic home server scenario while still being bounded so a
+ * genuinely broken load doesn't poll forever. All exits from the local view
+ * reload the page, so the interval is always cleaned up on quit.
+ *
+ * Pads that connect AFTER this initial binding completes are handled by the
+ * gamepadconnected listener below — drop-in multiplayer works. */
+function bindAllPadsToPlayers() {
   let tries = 0;
   const MAX_TRIES = 1200;          // 2 minutes at 100ms intervals
   const iv = setInterval(() => {
@@ -1205,28 +1221,42 @@ function bindHostPadToPlayerOne() {
         if (view !== 'local' || tries > MAX_TRIES) clearInterval(iv);
         return;
       }
-      /* Bind every connected pad to the player slot matching its index.
-       * Pad 0 → player 1, pad 1 → player 2, etc. This is what makes local
-       * multiplayer work: previously only gamepads[0] was ever bound, so a
-       * second controller sat invisible to the game no matter how many were
-       * physically connected. */
       let allBound = true;
       for (let i = 0; i < gp.gamepads.length; i++) {
         const pad = gp.gamepads[i];
         if (!pad) continue;
-        if (!e.gamepadSelection[i]) {
-          e.gamepadSelection[i] = pad.id + '_' + pad.index;
-          allBound = false;
-        }
-      }
-      if (allBound && typeof e.updateGamepadLabels === 'function') {
-        e.updateGamepadLabels();
+        if (!bindPadToPlayer(pad)) allBound = false;
       }
       if (allBound) clearInterval(iv);
     } catch (_) { /* keep polling until the emulator is up */ }
     if (view !== 'local' || tries > MAX_TRIES) clearInterval(iv);
   }, 100);
 }
+
+/* Drop-in multiplayer: bind pads that connect mid-game.
+ *
+ * The initial binding poll (bindAllPadsToPlayers) stops once every pad
+ * present at game start is bound. Without this listener, a controller
+ * connected 30 seconds into a session would never reach its player slot —
+ * player 2 presses buttons and nothing happens. The gamepadconnected event
+ * fires from host-bridge.js whenever the shell reports a newly connected
+ * pad, so we bind it on demand. Only acts during local play; the stream
+ * tier sends all input to the server regardless of player slot. */
+window.addEventListener('gamepadconnected', e => {
+  if (view !== 'local' || !e.gamepad) return;
+  /* The emulator may not be ready yet when the event fires (e.g. pad
+   * connected during core download). Retry briefly before giving up —
+   * the initial poll handles pads present at launch, this handles the
+   * drop-in case where the emulator is already running. */
+  let attempts = 0;
+  const tryBind = () => {
+    if (view !== 'local') return;
+    if (bindPadToPlayer(e.gamepad)) return;
+    if (++attempts > 50) return;   // ~5 seconds at 100ms
+    setTimeout(tryBind, 100);
+  };
+  tryBind();
+});
 
 function startStream(p, g) {
   if (!CFG.stream) {
@@ -1235,7 +1265,13 @@ function startStream(p, g) {
     return;
   }
   show('stream');
-  $('quit-hint').classList.remove('hidden');
+  /* Show the quit hint briefly, same as local play. Previously it was
+   * shown and never hidden, overlapping the video for the entire session.
+   * Local play hides it after 8 seconds in EJS_onGameStart; stream play
+   * now matches. */
+  const streamHint = $('quit-hint');
+  streamHint.classList.remove('hidden');
+  setTimeout(() => { if (view === 'stream') streamHint.classList.add('hidden'); }, 8000);
   $('stream-overlay').classList.remove('hidden');
   $('stream-msg').textContent = 'Starting ' + (g.name || g.fs_name) + '…';
   // Analog sticks only matter while a stream is on screen, and reporting them
