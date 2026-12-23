@@ -133,8 +133,16 @@ const GP = (() => {
        * and any pending quit hold is cancelled. Without this, prev[]
        * keeps its last values — if Menu+View were held at disconnect, the
        * quit gesture would fire after the controller was already gone.
-       * (CodeRabbit finding on PR #21.) */
-      for (const name of Object.keys(prev)) prev[name] = false;
+       *
+       * Release events are emitted BEFORE clearing: if A was held at
+       * disconnect, the stream server must receive rawHandler('a', false)
+       * or it keeps the button latched down. On reconnect, prev[] already
+       * reads false, so no release edge would ever fire without this.
+       * (CodeRabbit findings on PR #21.) */
+      for (const name of Object.keys(prev)) {
+        if (prev[name] && rawHandler) rawHandler(name, false);
+        prev[name] = false;
+      }
       for (const d of Object.keys(axisPrev)) axisPrev[d] = false;
     }
 

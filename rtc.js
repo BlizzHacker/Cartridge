@@ -17,11 +17,18 @@
 
 const RTC = (() => {
   let pc = null, channel = null, sessionId = null, stopped = false;
+  /* Indices that have received a nonzero rumble command this session.
+   * Tracked so stop() can zero the motors before the channel closes —
+   * otherwise the last motor setting persists on the physical controller
+   * after the stream ends, with no way to clear it (the channel is gone).
+   * (CodeRabbit finding on PR #21.) */
+  const rumbleIndices = new Set();
 
   const base = () => HOST.route(CFG.stream);
 
   async function play(platform, romName, videoEl, onStatus, onEnd) {
     stopped = false;
+    rumbleIndices.clear();
     if (!CFG.stream) { onStatus('error: no stream server configured'); return; }
     onStatus('connecting');
 
@@ -56,11 +63,16 @@ const RTC = (() => {
           const r = m.rumble;
           const wv = window.chrome && window.chrome.webview;
           if (!wv) return;             // plain browser — no shell to rumble
+          const idx = typeof r.index === 'number' ? r.index : 0;
+          const left = Math.max(0, Math.min(1, r.leftMotor || 0));
+          const right = Math.max(0, Math.min(1, r.rightMotor || 0));
+          if (left > 0 || right > 0) rumbleIndices.add(idx);
+          else rumbleIndices.delete(idx);
           wv.postMessage({
             t: 'vibrate',
-            index: typeof r.index === 'number' ? r.index : 0,
-            leftMotor: Math.max(0, Math.min(1, r.leftMotor || 0)),
-            rightMotor: Math.max(0, Math.min(1, r.rightMotor || 0)),
+            index: idx,
+            leftMotor: left,
+            rightMotor: right,
           });
         } catch (_) { /* malformed message; ignore */ }
       };
@@ -131,6 +143,19 @@ const RTC = (() => {
     if (stopped) return;
     stopped = true;
     const sid = sessionId;
+    /* Zero any motors that were activated during this session before
+     * closing the channel. The native shell applies motor values without
+     * an expiry, so without this the controller keeps vibrating after the
+     * stream ends — and once the channel is closed there is no way to
+     * send the stop command. (CodeRabbit finding on PR #21.) */
+    const wv = window.chrome && window.chrome.webview;
+    if (wv && rumbleIndices.size > 0) {
+      for (const idx of rumbleIndices) {
+        try { wv.postMessage({ t: 'vibrate', index: idx, leftMotor: 0, rightMotor: 0 }); }
+        catch (_) { /* shell gone; nothing to clear */ }
+      }
+      rumbleIndices.clear();
+    }
     try { channel && channel.close(); } catch (_) {}
     try { pc && pc.close(); } catch (_) {}
     pc = channel = null;

@@ -44,7 +44,12 @@ class MainActivity : AppCompatActivity() {
     private var lastHatDown = false
     private var lastL2 = false
     private var lastR2 = false
-    private var lastAxesSent = FloatArray(4)
+    // [lx, ly, rx, ry, lt, rt] — triggers included so a trigger-only press,
+    // adjustment, or release dispatches an axes update even when no stick moves.
+    // Previously this was FloatArray(4) and the change check below only looked
+    // at stick deltas, so analog trigger values sent by stream_player.html could
+    // go stale until the next stick movement.
+    private var lastAxesSent = FloatArray(6)
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -326,11 +331,17 @@ class MainActivity : AppCompatActivity() {
             if (l2 != lastL2) { lastL2 = l2; sendWebGamepadKey("l2", l2) }
             if (r2 != lastR2) { lastR2 = r2; sendWebGamepadKey("r2", r2) }
 
-            // Forward analog sticks when changed beyond deadzone delta
+            // Forward analog sticks AND triggers when changed beyond deadzone
+            // delta. Triggers are included in the delta check: a trigger-only
+            // press, adjustment, or release must dispatch an update even when
+            // no stick moves, or the stream server keeps the stale value.
             val dx = kotlin.math.abs(lx - lastAxesSent[0]) + kotlin.math.abs(ly - lastAxesSent[1]) +
-                kotlin.math.abs(rx - lastAxesSent[2]) + kotlin.math.abs(ry - lastAxesSent[3])
+                kotlin.math.abs(rx - lastAxesSent[2]) + kotlin.math.abs(ry - lastAxesSent[3]) +
+                kotlin.math.abs(lt - lastAxesSent[4]) + kotlin.math.abs(rt - lastAxesSent[5])
             if (dx > 0.03f) {
-                lastAxesSent[0] = lx; lastAxesSent[1] = ly; lastAxesSent[2] = rx; lastAxesSent[3] = ry
+                lastAxesSent[0] = lx; lastAxesSent[1] = ly
+                lastAxesSent[2] = rx; lastAxesSent[3] = ry
+                lastAxesSent[4] = lt; lastAxesSent[5] = rt
                 webView.evaluateJavascript(
                     "if (window.dispatchEvent) { window.dispatchEvent(new CustomEvent('cartridge_gamepad_axes', { detail: { lx: $lx, ly: $ly, rx: $rx, ry: $ry, lt: $lt, rt: $rt } })); }",
                     null
