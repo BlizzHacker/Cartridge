@@ -212,14 +212,31 @@ namespace RommForXbox.Shell
 
             // Schedule the native-side deadline. The page also runs its own
             // timer, but that dies on reload; this one lives in the shell.
+            //
+            // The timer captures the Gamepad reference directly rather than
+            // looking up _slots[index].Pad when it fires. If a WebView failure
+            // clears the slot's pad reference before the deadline, the slot
+            // lookup would return null and the motors would keep running.
+            // Retaining the reference means the deadline still reaches the
+            // physical controller. (CodeRabbit finding on PR #21.)
             StopRumbleTimerOnly(index);
             var ms = durationMs > 0 ? durationMs : MaxRumbleDuration.TotalMilliseconds;
             ms = Math.Min(ms, MaxRumbleDuration.TotalMilliseconds);
             var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            var capturedPad = pad;
             timer.Tick += (s, e) =>
             {
                 timer.Stop();
-                StopRumble(index);
+                slot.RumbleTimer = null;
+                try
+                {
+                    capturedPad.Vibration = new GamepadVibration
+                    {
+                        LeftMotor = 0.0, RightMotor = 0.0,
+                        LeftTrigger = 0.0, RightTrigger = 0.0,
+                    };
+                }
+                catch (Exception) { /* pad gone; nothing to stop */ }
             };
             slot.RumbleTimer = timer;
             timer.Start();

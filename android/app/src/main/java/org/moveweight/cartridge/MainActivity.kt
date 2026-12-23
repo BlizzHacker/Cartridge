@@ -335,10 +335,19 @@ class MainActivity : AppCompatActivity() {
             // delta. Triggers are included in the delta check: a trigger-only
             // press, adjustment, or release must dispatch an update even when
             // no stick moves, or the stream server keeps the stale value.
+            //
+            // A trigger transitioning to exactly zero always dispatches,
+            // regardless of the delta threshold. Without this, a small
+            // nonzero trigger (e.g. 0.02) included in a stick-movement
+            // report would have its final release fall below the 0.03
+            // threshold and never be emitted — the server would see the
+            // trigger stuck at 0.02 forever. (CodeRabbit finding on PR #21.)
+            val triggerReleased = (lastAxesSent[4] > 0f && lt == 0f) ||
+                                  (lastAxesSent[5] > 0f && rt == 0f)
             val dx = kotlin.math.abs(lx - lastAxesSent[0]) + kotlin.math.abs(ly - lastAxesSent[1]) +
                 kotlin.math.abs(rx - lastAxesSent[2]) + kotlin.math.abs(ry - lastAxesSent[3]) +
                 kotlin.math.abs(lt - lastAxesSent[4]) + kotlin.math.abs(rt - lastAxesSent[5])
-            if (dx > 0.03f) {
+            if (dx > 0.03f || triggerReleased) {
                 lastAxesSent[0] = lx; lastAxesSent[1] = ly
                 lastAxesSent[2] = rx; lastAxesSent[3] = ry
                 lastAxesSent[4] = lt; lastAxesSent[5] = rt

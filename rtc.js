@@ -46,9 +46,16 @@ const RTC = (() => {
       channel = pc.createDataChannel('input', { ordered: true });
 
       /* Incoming messages from the stream server. Currently only rumble
-       * commands: the server sends {"rumble":{index,leftMotor,rightMotor}}
+       * commands: the server sends {"rumble":{leftMotor,rightMotor,duration}}
        * when the emulated game triggers force feedback, and we forward it to
        * the native shell, which applies it to the physical controller.
+       *
+       * The index is ALWAYS 0 for stream rumble. The stream tier consumes
+       * input from pad 0 only (GP.onRaw/GP.onAxes read the first pad), so
+       * rumble must target the same pad. Forwarding an explicit index from
+       * the server would let a stream peer actuate another local player's
+       * controller — a security boundary crossing. (CodeRabbit finding on
+       * PR #21.)
        *
        * The server side of this (sending rumble commands) requires a
        * RommStreamServer update — without it, no messages arrive and this
@@ -63,7 +70,7 @@ const RTC = (() => {
           const r = m.rumble;
           const wv = window.chrome && window.chrome.webview;
           if (!wv) return;             // plain browser — no shell to rumble
-          const idx = typeof r.index === 'number' ? r.index : 0;
+          const idx = 0;               // stream always targets pad 0
           const left = Math.max(0, Math.min(1, r.leftMotor || 0));
           const right = Math.max(0, Math.min(1, r.rightMotor || 0));
           const duration = Math.max(0, r.duration || 0);
