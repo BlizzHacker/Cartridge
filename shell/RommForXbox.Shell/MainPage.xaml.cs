@@ -352,13 +352,16 @@ namespace RommForXbox.Shell
                 case "vibrate":
                     // Rumble request from the page's GamepadHapticActuator.
                     // strongMagnitude → left motor, weakMagnitude → right motor.
-                    // Values are clamped in GamepadBridge.SetVibration.
+                    // Values are clamped in GamepadBridge.SetVibration, which
+                    // also enforces a native-side deadline so a page reload
+                    // cannot leave the controller vibrating indefinitely.
                     try
                     {
                         var idx = (int)obj.GetNamedNumber("index", 0);
                         var left = obj.GetNamedNumber("leftMotor", 0.0);
                         var right = obj.GetNamedNumber("rightMotor", 0.0);
-                        _pads.SetVibration(idx, left, right);
+                        var duration = obj.GetNamedNumber("duration", 0.0);
+                        _pads.SetVibration(idx, left, right, duration);
                     }
                     catch (Exception) { }
                     break;

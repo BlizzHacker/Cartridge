@@ -557,31 +557,44 @@ function countIfThirdParty(url) {
    * maps to Windows.Gaming.Input.Gamepad.Vibration: strongMagnitude drives the
    * left (low-frequency) motor, weakMagnitude the right (high-frequency) motor.
    * The request crosses to the shell as a "vibrate" web message carrying the
-   * pad index, which GamepadBridge.SetVibration applies to that pad.
+   * pad index and duration, which GamepadBridge.SetVibration applies to that
+   * pad with a native-side deadline timer.
    *
-   * duration is honoured client-side with a timeout that zeroes the motors —
-   * the shell has no timer of its own, and a game that fires a 200ms rumble
-   * without a stop would otherwise rumble until the next effect or disconnect.
+   * The native deadline is the authoritative stop: the JS timer below is a
+   * convenience that dies on page reload, but the shell's DispatcherTimer
+   * survives and auto-zeroes the motors. Both run; whichever fires first
+   * wins. (CodeRabbit finding on PR #21: a reload during an active effect
+   * must not leave the controller vibrating indefinitely.)
+   *
    * startDelay is not supported (the shell applies values immediately); games
    * that need it schedule their own delays.
    *
    * Each pad gets its own timer so concurrent rumbles on different controllers
    * do not cancel each other.
    *
+   * Actuator invalidation: when a pad disconnects, its actuator is marked
+   * invalid. A stale actuator held by game code must not target a replacement
+   * controller that later occupies the same index — playEffect and reset
+   * become no-ops after invalidation. (CodeRabbit finding on PR #21.)
+   *
    * This is best-effort: if the shell is not present (plain browser) or the
    * message fails to send, playEffect resolves successfully and does nothing.
    * Rumble must never break the input path. */
   const vibrationTimers = new Map();  // index -> timeout id
+  const invalidatedActuators = new Set();  // index -> invalidated
   function makeVibrationActuator(index) {
+    let invalidated = false;
     const stop = () => {
+      if (invalidated) return;
       const wv = window.chrome && window.chrome.webview;
       if (!wv) return;
-      try { wv.postMessage({ t: 'vibrate', index, leftMotor: 0, rightMotor: 0 }); }
+      try { wv.postMessage({ t: 'vibrate', index, leftMotor: 0, rightMotor: 0, duration: 0 }); }
       catch (_) { /* shell gone; nothing to stop */ }
     };
-    return {
+    const actuator = {
       type: 'dual-rumble',
       playEffect(type, params) {
+        if (invalidated) return Promise.resolve('complete');
         if (type !== 'dual-rumble' || !params) return Promise.resolve('complete');
         const wv = window.chrome && window.chrome.webview;
         if (!wv) return Promise.resolve('complete');
@@ -589,7 +602,11 @@ function countIfThirdParty(url) {
         const weak = Math.max(0, Math.min(1, params.weakMagnitude || 0));
         const duration = Math.max(0, params.duration || 0);
         try {
-          wv.postMessage({ t: 'vibrate', index, leftMotor: strong, rightMotor: weak });
+          wv.postMessage({
+            t: 'vibrate', index,
+            leftMotor: strong, rightMotor: weak,
+            duration,  // native shell enforces its own deadline
+          });
         } catch (_) { return Promise.resolve('complete'); }
         const prev = vibrationTimers.get(index);
         if (prev) clearTimeout(prev);
@@ -602,12 +619,22 @@ function countIfThirdParty(url) {
         return Promise.resolve('complete');
       },
       reset() {
+        if (invalidated) return Promise.resolve('complete');
         const prev = vibrationTimers.get(index);
         if (prev) { clearTimeout(prev); vibrationTimers.delete(index); }
         stop();
         return Promise.resolve('complete');
       },
+      /* Internal: called by the bridge on disconnect. Not part of the
+       * GamepadHapticActuator interface. */
+      _invalidate() {
+        invalidated = true;
+        invalidatedActuators.add(index);
+        const prev = vibrationTimers.get(index);
+        if (prev) { clearTimeout(prev); vibrationTimers.delete(index); }
+      },
     };
+    return actuator;
   }
 
   function asGamepad(s, index) {
@@ -691,6 +718,15 @@ function countIfThirdParty(url) {
     const had = pads.has(index);
 
     if (gone) {
+      /* Invalidate the actuator BEFORE dropping the cache entry. A stale
+       * actuator held by game code must become a no-op on disconnect —
+       * otherwise it targets whatever replacement controller later occupies
+       * this index. (CodeRabbit finding on PR #21.) */
+      const cached = padCache.get(index);
+      if (cached && cached.pad && cached.pad.vibrationActuator
+          && typeof cached.pad.vibrationActuator._invalidate === 'function') {
+        cached.pad.vibrationActuator._invalidate();
+      }
       pads.delete(index);
       padCache.delete(index);
       const vt = vibrationTimers.get(index);

@@ -66,6 +66,7 @@ const RTC = (() => {
           const idx = typeof r.index === 'number' ? r.index : 0;
           const left = Math.max(0, Math.min(1, r.leftMotor || 0));
           const right = Math.max(0, Math.min(1, r.rightMotor || 0));
+          const duration = Math.max(0, r.duration || 0);
           if (left > 0 || right > 0) rumbleIndices.add(idx);
           else rumbleIndices.delete(idx);
           wv.postMessage({
@@ -73,6 +74,7 @@ const RTC = (() => {
             index: idx,
             leftMotor: left,
             rightMotor: right,
+            duration,
           });
         } catch (_) { /* malformed message; ignore */ }
       };
@@ -151,7 +153,7 @@ const RTC = (() => {
     const wv = window.chrome && window.chrome.webview;
     if (wv && rumbleIndices.size > 0) {
       for (const idx of rumbleIndices) {
-        try { wv.postMessage({ t: 'vibrate', index: idx, leftMotor: 0, rightMotor: 0 }); }
+        try { wv.postMessage({ t: 'vibrate', index: idx, leftMotor: 0, rightMotor: 0, duration: 0 }); }
         catch (_) { /* shell gone; nothing to clear */ }
       }
       rumbleIndices.clear();

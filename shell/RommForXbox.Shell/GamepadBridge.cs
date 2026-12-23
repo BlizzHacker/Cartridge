@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using Microsoft.Web.WebView2.Core;
 using Windows.Gaming.Input;
+using Windows.UI.Xaml;
 using Windows.UI.Xaml.Media;
 
 namespace RommForXbox.Shell
@@ -28,12 +29,18 @@ namespace RommForXbox.Shell
     internal sealed class GamepadBridge
     {
         private const int MaxPads = 4;
+        // Safe upper bound on rumble duration when the page does not specify
+        // one. Without a native-side deadline, a page reload during an active
+        // effect destroys the JS stop timer and the controller vibrates
+        // indefinitely. (CodeRabbit finding on PR #21.)
+        private static readonly TimeSpan MaxRumbleDuration = TimeSpan.FromSeconds(10);
 
         private class PadSlot
         {
             public Gamepad Pad;
             public string LastPayload;
             public bool LastConnected;
+            public DispatcherTimer RumbleTimer;
         }
 
         private CoreWebView2 _web;
@@ -78,6 +85,7 @@ namespace RommForXbox.Shell
             for (var i = 0; i < MaxPads; i++)
             {
                 var s = _slots[i];
+                StopRumble(i);
                 if (!s.LastConnected) continue;
                 s.LastConnected = false;
                 s.LastPayload = null;
@@ -100,6 +108,7 @@ namespace RommForXbox.Shell
                 {
                     if (slot.LastConnected)
                     {
+                        StopRumble(i);
                         slot.LastConnected = false;
                         slot.LastPayload = null;
                         slot.Pad = null;
@@ -121,6 +130,31 @@ namespace RommForXbox.Shell
         }
 
         /// <summary>
+        /// Stop any active rumble on a pad and cancel its deadline timer.
+        /// Called on disconnect, on Stop(), and when the deadline fires.
+        /// </summary>
+        private void StopRumble(int index)
+        {
+            var slot = _slots[index];
+            if (slot.RumbleTimer != null)
+            {
+                slot.RumbleTimer.Stop();
+                slot.RumbleTimer = null;
+            }
+            var pad = slot.Pad;
+            if (pad == null) return;
+            try
+            {
+                pad.Vibration = new GamepadVibration
+                {
+                    LeftMotor = 0.0, RightMotor = 0.0,
+                    LeftTrigger = 0.0, RightTrigger = 0.0,
+                };
+            }
+            catch (Exception) { /* pad gone; nothing to stop */ }
+        }
+
+        /// <summary>
         /// Apply rumble to a specific controller. Called when the page sends a
         /// "vibrate" message (from GamepadHapticActuator.playEffect in JS).
         ///
@@ -130,21 +164,40 @@ namespace RommForXbox.Shell
         /// right motor (high-frequency). Trigger motors are not exposed through
         /// the standard Gamepad API mapping and are left at zero.
         ///
+        /// A native-side deadline timer auto-zeroes the motors after
+        /// <paramref name="durationMs"/> (clamped to MaxRumbleDuration). This
+        /// survives page reloads and renderer crashes — the JS-side stop timer
+        /// does not. Without it, a reload during an active effect leaves the
+        /// controller vibrating indefinitely. (CodeRabbit finding on PR #21.)
+        ///
         /// All values are clamped to 0.0–1.0. A null pad or a pad that does not
         /// support vibration is silently ignored — rumble is a nicety, never a
         /// reason to disrupt the input path.
         /// </summary>
-        public void SetVibration(int index, double leftMotor, double rightMotor)
+        public void SetVibration(int index, double leftMotor, double rightMotor,
+                                 double durationMs = 0)
         {
             if (index < 0 || index >= MaxPads) return;
-            var pad = _slots[index].Pad;
+            var slot = _slots[index];
+            var pad = slot.Pad;
             if (pad == null) return;
+
+            var left = Math.Max(0.0, Math.Min(1.0, leftMotor));
+            var right = Math.Max(0.0, Math.Min(1.0, rightMotor));
+
+            // Zero motors: cancel any pending deadline and apply immediately.
+            if (left <= 0.0 && right <= 0.0)
+            {
+                StopRumble(index);
+                return;
+            }
+
             try
             {
                 pad.Vibration = new GamepadVibration
                 {
-                    LeftMotor = Math.Max(0.0, Math.Min(1.0, leftMotor)),
-                    RightMotor = Math.Max(0.0, Math.Min(1.0, rightMotor)),
+                    LeftMotor = left,
+                    RightMotor = right,
                     LeftTrigger = 0.0,
                     RightTrigger = 0.0,
                 };
@@ -154,6 +207,31 @@ namespace RommForXbox.Shell
                 // Pad disconnected between reading the slot and setting
                 // Vibration, or the pad does not support rumble. Either way,
                 // nothing to do.
+                return;
+            }
+
+            // Schedule the native-side deadline. The page also runs its own
+            // timer, but that dies on reload; this one lives in the shell.
+            StopRumbleTimerOnly(index);
+            var ms = durationMs > 0 ? durationMs : MaxRumbleDuration.TotalMilliseconds;
+            ms = Math.Min(ms, MaxRumbleDuration.TotalMilliseconds);
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+            timer.Tick += (s, e) =>
+            {
+                timer.Stop();
+                StopRumble(index);
+            };
+            slot.RumbleTimer = timer;
+            timer.Start();
+        }
+
+        private void StopRumbleTimerOnly(int index)
+        {
+            var slot = _slots[index];
+            if (slot.RumbleTimer != null)
+            {
+                slot.RumbleTimer.Stop();
+                slot.RumbleTimer = null;
             }
         }
 
