@@ -47,6 +47,7 @@
   let pc = null, channel = null, sessionId = null, stopped = false;
   const held = new Set();
   let quitTimer = null;
+  let quitFired = false;
 
   function setStatus(msg) { statusEl.textContent = msg; }
 
@@ -152,33 +153,64 @@
     }
   }
 
+  /* Quit gesture: hold Start+Select for 1 second to exit.
+   *
+   * This mirrors the shared GP.onQuitHold implementation in gamepad.js
+   * (1000ms, fires at most once per hold, resets when either button is
+   * released). This page is a standalone WebView that receives input via
+   * custom events from the Android native layer rather than the Gamepad
+   * API, so it cannot import gamepad.js directly — but the behaviour must
+   * stay identical so the gesture feels the same on every platform.
+   *
+   * B cannot be used for quit: on Xbox the shell claims it as the system
+   * back gesture, and on Android the OS owns it. No game uses Menu+View
+   * simultaneously, so it is safe to reserve. */
   window.addEventListener('cartridge_gamepad_key', (e) => {
     if (!e.detail) return;
     const key = e.detail.key;
     const down = !!e.detail.down;
     if (down) held.add(key); else held.delete(key);
-    if (held.has('start') && held.has('select')) {
-      if (!quitTimer) {
-        quitTimer = setTimeout(() => {
-          cleanup();
-          if (window.CartridgeNative && window.CartridgeNative.exitApp) {
-            window.CartridgeNative.exitApp();
-          }
-        }, 900);
-      }
-    } else if (quitTimer) {
-      clearTimeout(quitTimer);
-      quitTimer = null;
+    const both = held.has('start') && held.has('select');
+    if (!both) {
+      /* Either button released — reset so the next hold starts fresh.
+       * Matches GP.onQuitHold: the callback will not re-fire until both
+       * buttons are released and pressed again. */
+      if (quitTimer) { clearTimeout(quitTimer); quitTimer = null; }
+      quitFired = false;
+    } else if (!quitFired && !quitTimer) {
+      quitTimer = setTimeout(() => {
+        quitTimer = null;
+        quitFired = true;
+        cleanup();
+        if (window.CartridgeNative && window.CartridgeNative.exitApp) {
+          window.CartridgeNative.exitApp();
+        }
+      }, 1000);
     }
     if (channel && channel.readyState === 'open') {
       channel.send(JSON.stringify({ key, pressed: down }));
     }
   });
 
+  /* Analog sticks AND triggers, sent as a 6-element array:
+   *   [lx, ly, rx, ry, leftTrigger, rightTrigger]
+   *
+   * The Android native layer (MainActivity.kt dispatchGenericMotionEvent)
+   * already reads AXIS_LTRIGGER/AXIS_RTRIGGER and includes them as lt/rt
+   * in this event. Previously this handler dropped them, sending only the
+   * four stick axes — so racing games streamed on Android got digital-only
+   * brake and accelerator even though the hardware supported analog.
+   *
+   * The server (RommStreamServer vpad.py) reads elements 4–5 as analog
+   * trigger values when present; older servers that only read 0–3 are
+   * unaffected. */
   window.addEventListener('cartridge_gamepad_axes', (e) => {
     if (channel && channel.readyState === 'open' && e.detail) {
       const d = e.detail;
-      channel.send(JSON.stringify({ axes: [d.lx || 0, d.ly || 0, d.rx || 0, d.ry || 0] }));
+      channel.send(JSON.stringify({ axes: [
+        d.lx || 0, d.ly || 0, d.rx || 0, d.ry || 0,
+        d.lt || 0, d.rt || 0,
+      ] }));
     }
   });
 
