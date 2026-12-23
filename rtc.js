@@ -17,11 +17,18 @@
 
 const RTC = (() => {
   let pc = null, channel = null, sessionId = null, stopped = false;
+  /* Indices that have received a nonzero rumble command this session.
+   * Tracked so stop() can zero the motors before the channel closes —
+   * otherwise the last motor setting persists on the physical controller
+   * after the stream ends, with no way to clear it (the channel is gone).
+   * (CodeRabbit finding on PR #21.) */
+  const rumbleIndices = new Set();
 
   const base = () => HOST.route(CFG.stream);
 
   async function play(platform, romName, videoEl, onStatus, onEnd) {
     stopped = false;
+    rumbleIndices.clear();
     if (!CFG.stream) { onStatus('error: no stream server configured'); return; }
     onStatus('connecting');
 
@@ -37,6 +44,48 @@ const RTC = (() => {
         }
       };
       channel = pc.createDataChannel('input', { ordered: true });
+
+      /* Incoming messages from the stream server. Currently only rumble
+       * commands: the server sends {"rumble":{leftMotor,rightMotor,duration}}
+       * when the emulated game triggers force feedback, and we forward it to
+       * the native shell, which applies it to the physical controller.
+       *
+       * The index is ALWAYS 0 for stream rumble. The stream tier consumes
+       * input from pad 0 only (GP.onRaw/GP.onAxes read the first pad), so
+       * rumble must target the same pad. Forwarding an explicit index from
+       * the server would let a stream peer actuate another local player's
+       * controller — a security boundary crossing. (CodeRabbit finding on
+       * PR #21.)
+       *
+       * The server side of this (sending rumble commands) requires a
+       * RommStreamServer update — without it, no messages arrive and this
+       * handler is dormant. The client side is ready now.
+       *
+       * All handling is defensive: a malformed message or a missing shell
+       * must never break the input path. */
+      channel.onmessage = e => {
+        try {
+          const m = JSON.parse(e.data);
+          if (!m || !m.rumble) return;
+          const r = m.rumble;
+          const wv = window.chrome && window.chrome.webview;
+          if (!wv) return;             // plain browser — no shell to rumble
+          const idx = 0;               // stream always targets pad 0
+          const left = Math.max(0, Math.min(1, r.leftMotor || 0));
+          const right = Math.max(0, Math.min(1, r.rightMotor || 0));
+          const duration = Math.max(0, r.duration || 0);
+          if (left > 0 || right > 0) rumbleIndices.add(idx);
+          else rumbleIndices.delete(idx);
+          wv.postMessage({
+            t: 'vibrate',
+            index: idx,
+            leftMotor: left,
+            rightMotor: right,
+            duration,
+          });
+        } catch (_) { /* malformed message; ignore */ }
+      };
+
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
 
@@ -85,9 +134,14 @@ const RTC = (() => {
     }
   }
 
-  /* Analog sticks, sent as a batch when they change. Digital-only input makes
-   * anything with a 3D camera unplayable, so the server maps these onto a
-   * virtual pad rather than onto key presses. */
+  /* Analog sticks + triggers, sent as a batch when they change. Digital-only
+   * input makes anything with a 3D camera unplayable, so the server maps these
+   * onto a virtual pad rather than onto key presses.
+   *
+   * The array is 6 elements: [lx, ly, rx, ry, leftTrigger, rightTrigger].
+   * Elements 0–3 are the analog sticks; elements 4–5 are the analog trigger
+   * values (0.0–1.0). Servers that only read the first four are unaffected;
+   * servers that read all six get proportional triggers for racing games. */
   function sendAxes(axes) {
     if (channel && channel.readyState === 'open') {
       channel.send(JSON.stringify({ axes }));
@@ -98,6 +152,19 @@ const RTC = (() => {
     if (stopped) return;
     stopped = true;
     const sid = sessionId;
+    /* Zero any motors that were activated during this session before
+     * closing the channel. The native shell applies motor values without
+     * an expiry, so without this the controller keeps vibrating after the
+     * stream ends — and once the channel is closed there is no way to
+     * send the stop command. (CodeRabbit finding on PR #21.) */
+    const wv = window.chrome && window.chrome.webview;
+    if (wv && rumbleIndices.size > 0) {
+      for (const idx of rumbleIndices) {
+        try { wv.postMessage({ t: 'vibrate', index: idx, leftMotor: 0, rightMotor: 0, duration: 0 }); }
+        catch (_) { /* shell gone; nothing to clear */ }
+      }
+      rumbleIndices.clear();
+    }
     try { channel && channel.close(); } catch (_) {}
     try { pc && pc.close(); } catch (_) {}
     pc = channel = null;

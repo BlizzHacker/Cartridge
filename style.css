@@ -1,6 +1,13 @@
 /* 10-foot UI. Focus ring is the whole navigation model — nothing here depends
  * on a pointer. Padding keeps content inside the TV title-safe area, which Xbox
- * certification checks for. */
+ * certification checks for.
+ *
+ * No cursor:pointer anywhere. The onclick handlers in app.js remain for
+ * desktop browsers and testing, but advertising a hand cursor on a console
+ * UI is misleading — it implies a mouse is part of the interaction model,
+ * and on Xbox WebView2 it can render an actual cursor over these elements
+ * if mouse mode is ever triggered. The focus ring (.focus) is the only
+ * affordance. */
 * { margin:0; padding:0; box-sizing:border-box; }
 :root {
   --bg:#070B16; --panel:#121B33; --line:#283B63; --fg:#F8FAFC;
@@ -69,7 +76,7 @@ h2 { color:var(--accent); font-size:3.2vh; }
 #lib-title { color:var(--accent); font-weight:bold; }
 #platform-rail { display:flex; gap:1vh; overflow-x:auto; flex:none; }
 #platform-rail .plat { padding:1vh 2vh; font-size:2.2vh; white-space:nowrap;
-  background:var(--panel); border:2px solid var(--line); border-radius:3vh; cursor:pointer; }
+  background:var(--panel); border:2px solid var(--line); border-radius:3vh; }
 #platform-rail .plat.current { border-color:var(--good); color:var(--good); }
 /* Rows are sized explicitly. With grid-auto-rows:auto the track algorithm
  * cannot resolve a cover whose height comes from aspect-ratio on a percentage
@@ -79,7 +86,7 @@ h2 { color:var(--accent); font-size:3.2vh; }
   grid-auto-rows:30vh; overflow-y:auto; flex:1; align-content:start; }
 #game-grid .tile { background:var(--panel); border:3px solid var(--line);
   border-radius:1.4vh; overflow:hidden; display:flex; flex-direction:column;
-  height:100%; cursor:pointer; transition:transform .12s ease, border-color .12s ease, box-shadow .12s ease; }
+  height:100%; transition:transform .12s ease, border-color .12s ease, box-shadow .12s ease; }
 #game-grid .tile img, #game-grid .tile .ph { width:100%; height:23.5vh;
   flex:none; object-fit:cover; background:#000; }
 /* Clamp rather than clip: ROM names are long and a hard cut mid-word reads as
@@ -111,8 +118,6 @@ h2 { color:var(--accent); font-size:3.2vh; }
 .log li.ok { color:var(--good); }
 .log li.bad { color:#ff8a80; }
 .log li.busy { color:var(--accent); }
-
-#setup-options .opt, .tabs .tab, .cta, #pair-pad .key, .osk-row .key { cursor:pointer; }
 
 @media (max-width: 900px) {
   .view { padding:3vh 4vw; }
