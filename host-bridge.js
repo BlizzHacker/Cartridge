@@ -528,7 +528,19 @@ function countIfThirdParty(url) {
   const wv = window.chrome && window.chrome.webview;
   if (!wv) return;                      // plain browser — Gamepad API is fine
 
-  let live = null;                      // newest host state, or null
+  /* Multi-controller state, keyed by pad index (0–3, the Gamepad API limit).
+   *
+   * GamepadBridge.cs sends one message per pad per change, each carrying an
+   * "index" field. We reassemble them here so navigator.getGamepads() returns
+   * every connected controller — EmulatorJS then sees all pads for local
+   * multiplayer, not just the first one.
+   *
+   * Pad 0 is additionally fed to GP.setHostState() so gamepad.js UI navigation
+   * (menus, library, OSK) keeps working exactly as before. gamepad.js stays
+   * single-pad for UI; multi-pad matters only inside games, which read through
+   * navigator.getGamepads() directly. */
+  const pads = new Map();           // index -> newest host state object
+  const padCache = new Map();       // index -> { state, pad } synthesis cache
 
   /* EmulatorJS polls navigator.getGamepads() itself, and that returns nothing
    * in WebView2 — a game would load and sit there unresponsive. Rather than
@@ -539,24 +551,13 @@ function countIfThirdParty(url) {
   const nativeGetGamepads = navigator.getGamepads
     ? navigator.getGamepads.bind(navigator) : () => [];
 
-  /* Cache the synthesized Gamepad keyed on the host state object.
-   *
-   * The host only posts when state changes (GamepadBridge.cs: "Only send on
-   * change"), so `live` is a new object reference exactly when the pad state
-   * changed. Building a fresh Gamepad with performance.now() on EVERY poll gave
-   * every call a new timestamp even when nothing moved — and EmulatorJS uses
-   * timestamp deltas for edge detection, so a constantly-advancing timestamp on
-   * a stationary stick registered as phantom input. Cache the result; a new
-   * `live` reference invalidates it. */
-  let cachedState = null, cachedPad = null;
-
-  /* Vibration actuator backed by the native shell.
+  /* Vibration actuator backed by the native shell, targeting a specific pad.
    *
    * The Gamepad API's GamepadHapticActuator.playEffect('dual-rumble', params)
    * maps to Windows.Gaming.Input.Gamepad.Vibration: strongMagnitude drives the
    * left (low-frequency) motor, weakMagnitude the right (high-frequency) motor.
-   * The request crosses to the shell as a "vibrate" web message, which
-   * GamepadBridge.SetVibration applies to the current pad.
+   * The request crosses to the shell as a "vibrate" web message carrying the
+   * pad index, which GamepadBridge.SetVibration applies to that pad.
    *
    * duration is honoured client-side with a timeout that zeroes the motors —
    * the shell has no timer of its own, and a game that fires a 200ms rumble
@@ -564,11 +565,20 @@ function countIfThirdParty(url) {
    * startDelay is not supported (the shell applies values immediately); games
    * that need it schedule their own delays.
    *
+   * Each pad gets its own timer so concurrent rumbles on different controllers
+   * do not cancel each other.
+   *
    * This is best-effort: if the shell is not present (plain browser) or the
    * message fails to send, playEffect resolves successfully and does nothing.
    * Rumble must never break the input path. */
-  let vibrationTimer = null;
-  function makeVibrationActuator() {
+  const vibrationTimers = new Map();  // index -> timeout id
+  function makeVibrationActuator(index) {
+    const stop = () => {
+      const wv = window.chrome && window.chrome.webview;
+      if (!wv) return;
+      try { wv.postMessage({ t: 'vibrate', index, leftMotor: 0, rightMotor: 0 }); }
+      catch (_) { /* shell gone; nothing to stop */ }
+    };
     return {
       type: 'dual-rumble',
       playEffect(type, params) {
@@ -579,32 +589,30 @@ function countIfThirdParty(url) {
         const weak = Math.max(0, Math.min(1, params.weakMagnitude || 0));
         const duration = Math.max(0, params.duration || 0);
         try {
-          wv.postMessage({ t: 'vibrate', leftMotor: strong, rightMotor: weak });
+          wv.postMessage({ t: 'vibrate', index, leftMotor: strong, rightMotor: weak });
         } catch (_) { return Promise.resolve('complete'); }
-        if (vibrationTimer) clearTimeout(vibrationTimer);
+        const prev = vibrationTimers.get(index);
+        if (prev) clearTimeout(prev);
         if (duration > 0) {
-          vibrationTimer = setTimeout(() => {
-            try { wv.postMessage({ t: 'vibrate', leftMotor: 0, rightMotor: 0 }); }
-            catch (_) { /* shell gone; nothing to stop */ }
-            vibrationTimer = null;
-          }, duration);
+          vibrationTimers.set(index, setTimeout(() => {
+            stop();
+            vibrationTimers.delete(index);
+          }, duration));
         }
         return Promise.resolve('complete');
       },
       reset() {
-        if (vibrationTimer) { clearTimeout(vibrationTimer); vibrationTimer = null; }
-        const wv = window.chrome && window.chrome.webview;
-        if (wv) {
-          try { wv.postMessage({ t: 'vibrate', leftMotor: 0, rightMotor: 0 }); }
-          catch (_) { /* shell gone */ }
-        }
+        const prev = vibrationTimers.get(index);
+        if (prev) { clearTimeout(prev); vibrationTimers.delete(index); }
+        stop();
         return Promise.resolve('complete');
       },
     };
   }
 
-  function asGamepad(s) {
-    if (s === cachedState && cachedPad) return cachedPad;
+  function asGamepad(s, index) {
+    const cache = padCache.get(index);
+    if (cache && cache.state === s) return cache.pad;
     const buttons = (s.buttons || []).map(b => {
       /* Triggers arrive as analog numbers (0.0–1.0) from GamepadBridge.cs;
        * digital buttons arrive as booleans. The Gamepad API exposes both
@@ -619,16 +627,16 @@ function countIfThirdParty(url) {
       const pressed = typeof b === 'object' ? !!b.pressed : !!b;
       return { pressed, touched: pressed, value: pressed ? 1 : 0 };
     });
-    cachedState = s;
-    cachedPad = {
-      id: PAD_ID, index: 0, connected: true, mapping: 'standard',
+    const pad = {
+      id: PAD_ID, index, connected: true, mapping: 'standard',
       timestamp: performance.now(),
       axes: (s.axes || []).slice(0, 4),
       buttons,
       hapticActuators: [],
-      vibrationActuator: makeVibrationActuator(),
+      vibrationActuator: makeVibrationActuator(index),
     };
-    return cachedPad;
+    padCache.set(index, { state: s, pad });
+    return pad;
   }
 
   /* A Gamepad-shaped object for the disconnect event.
@@ -637,21 +645,35 @@ function countIfThirdParty(url) {
    * plain {index, id} object meant any consumer reading e.gamepad.buttons or
    * e.gamepad.axes on disconnect got undefined and threw. This mirrors the
    * full shape asGamepad produces, with connected:false and empty inputs. */
-  function disconnectedPad() {
+  function disconnectedPad(index) {
     return {
-      id: PAD_ID, index: 0, connected: false, mapping: 'standard',
+      id: PAD_ID, index, connected: false, mapping: 'standard',
       timestamp: performance.now(),
       axes: [0, 0, 0, 0],
       buttons: Array.from({ length: 16 }, () =>
         ({ pressed: false, touched: false, value: 0 })),
       hapticActuators: [],
-      vibrationActuator: makeVibrationActuator(),
+      vibrationActuator: makeVibrationActuator(index),
     };
   }
 
   Object.defineProperty(navigator, 'getGamepads', {
     configurable: true,
-    value: () => (live ? [asGamepad(live)] : nativeGetGamepads()),
+    value: () => {
+      if (pads.size === 0) return nativeGetGamepads();
+      /* Build a sparse array indexed by pad index, matching what the real
+       * Gamepad API returns: navigator.getGamepads()[2] is the third
+       * controller, with null holes for disconnected slots. EmulatorJS and
+       * other consumers index into this array directly. */
+      const result = [];
+      for (const [index, state] of pads) {
+        result[index] = asGamepad(state, index);
+      }
+      for (let i = 0; i < result.length; i++) {
+        if (!(i in result)) result[i] = null;
+      }
+      return result;
+    },
   });
 
   // Consumers wait for this before they start polling.
@@ -664,14 +686,30 @@ function countIfThirdParty(url) {
   wv.addEventListener('message', e => {
     const m = e.data;
     if (!m || m.t !== 'pad') return;
+    const index = typeof m.index === 'number' ? m.index : 0;
     const gone = m.connected === false;
-    const had = !!live;
-    live = gone ? null : m;
-    // This file must load after gamepad.js: 'ready' is posted below during load,
-    // and the host can answer with state before a later script has defined GP.
-    if (typeof GP !== 'undefined') GP.setHostState(live);
-    if (!had && live) announce('gamepadconnected', asGamepad(live));
-    else if (had && !live) announce('gamepaddisconnected', disconnectedPad());
+    const had = pads.has(index);
+
+    if (gone) {
+      pads.delete(index);
+      padCache.delete(index);
+      const vt = vibrationTimers.get(index);
+      if (vt) { clearTimeout(vt); vibrationTimers.delete(index); }
+    } else {
+      pads.set(index, m);
+    }
+
+    /* Feed pad 0 to gamepad.js for UI navigation. Other pads are visible only
+     * through navigator.getGamepads() — menus are single-cursor, but games
+     * read every pad. This file must load after gamepad.js: 'ready' is posted
+     * below during load, and the host can answer with state before a later
+     * script has defined GP. */
+    if (index === 0 && typeof GP !== 'undefined') {
+      GP.setHostState(gone ? null : m);
+    }
+
+    if (!had && !gone) announce('gamepadconnected', asGamepad(m, index));
+    else if (had && gone) announce('gamepaddisconnected', disconnectedPad(index));
   });
 
   // Tell the host we are ready to receive input. Until this arrives the shell

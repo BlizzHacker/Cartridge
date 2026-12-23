@@ -355,9 +355,10 @@ namespace RommForXbox.Shell
                     // Values are clamped in GamepadBridge.SetVibration.
                     try
                     {
+                        var idx = (int)obj.GetNamedNumber("index", 0);
                         var left = obj.GetNamedNumber("leftMotor", 0.0);
                         var right = obj.GetNamedNumber("rightMotor", 0.0);
-                        _pads.SetVibration(left, right);
+                        _pads.SetVibration(idx, left, right);
                     }
                     catch (Exception) { }
                     break;

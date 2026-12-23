@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -18,15 +19,32 @@ namespace RommForXbox.Shell
     ///
     /// Button order matches the Standard Gamepad mapping, because gamepad.js
     /// indexes by it and treats host state and a real Gamepad as interchangeable.
+    ///
+    /// Up to four controllers are tracked (the Gamepad API limit). Each pad is
+    /// sent as its own message with an "index" field; host-bridge.js reassembles
+    /// them into the array navigator.getGamepads() returns, so EmulatorJS sees
+    /// every connected controller for local multiplayer.
     /// </summary>
     internal sealed class GamepadBridge
     {
+        private const int MaxPads = 4;
+
+        private class PadSlot
+        {
+            public Gamepad Pad;
+            public string LastPayload;
+            public bool LastConnected;
+        }
+
         private CoreWebView2 _web;
         private bool _looping;
         private bool _posting;
-        private string _lastPayload;
-        private bool _lastConnected;
-        private Gamepad _currentPad;
+        private readonly PadSlot[] _slots = new PadSlot[MaxPads];
+
+        public GamepadBridge()
+        {
+            for (var i = 0; i < MaxPads; i++) _slots[i] = new PadSlot();
+        }
 
         public void Start(CoreWebView2 web)
         {
@@ -35,8 +53,11 @@ namespace RommForXbox.Shell
             // Force a fresh full payload after any pause: the page may have been
             // reloaded (host-bridge starts from a blank pad) or told to release
             // everything, so "same as the last thing I sent" proves nothing.
-            _lastPayload = null;
-            _lastConnected = false;
+            foreach (var s in _slots)
+            {
+                s.LastPayload = null;
+                s.LastConnected = false;
+            }
             if (_looping) return;
             _looping = true;
             // Driven off the compositor rather than a timer: it is already the
@@ -45,49 +66,62 @@ namespace RommForXbox.Shell
         }
 
         /// <summary>
-        /// Pause feeding the page without tearing the loop down. The page is
-        /// told the pad disconnected so nothing stays latched: a stick frozen
-        /// at its last deflection otherwise keeps scrolling or moving forever
-        /// after the feed dies (crash, reload, exit).
+        /// Pause feeding the page without tearing the loop down. Every pad is
+        /// told it disconnected so nothing stays latched: a stick frozen at its
+        /// last deflection otherwise keeps scrolling or moving forever after
+        /// the feed dies (crash, reload, exit).
         /// </summary>
         public void Stop()
         {
             if (!_posting) return;
             _posting = false;
-            _lastPayload = null;
-            _lastConnected = false;
-            Post("{\"t\":\"pad\",\"connected\":false}");
+            for (var i = 0; i < MaxPads; i++)
+            {
+                var s = _slots[i];
+                if (!s.LastConnected) continue;
+                s.LastConnected = false;
+                s.LastPayload = null;
+                s.Pad = null;
+                Post(DisconnectJson(i));
+            }
         }
 
         private void OnRendering(object sender, object e)
         {
             if (!_posting || _web == null) return;
 
-            var pad = Gamepad.Gamepads.FirstOrDefault();
-            if (pad == null)
+            var pads = Gamepad.Gamepads;
+            for (var i = 0; i < MaxPads; i++)
             {
-                _currentPad = null;
-                if (_lastConnected)
-                {
-                    _lastConnected = false;
-                    _lastPayload = null;
-                    Post("{\"t\":\"pad\",\"connected\":false}");
-                }
-                return;
-            }
+                var slot = _slots[i];
+                var pad = i < pads.Count ? pads[i] : null;
 
-            _currentPad = pad;
-            _lastConnected = true;
-            var payload = Serialize(pad.GetCurrentReading());
-            // Only send on change. Holding a button otherwise posts an identical
-            // message every frame, and each one crosses a process boundary.
-            if (payload == _lastPayload) return;
-            _lastPayload = payload;
-            Post(payload);
+                if (pad == null)
+                {
+                    if (slot.LastConnected)
+                    {
+                        slot.LastConnected = false;
+                        slot.LastPayload = null;
+                        slot.Pad = null;
+                        Post(DisconnectJson(i));
+                    }
+                    continue;
+                }
+
+                slot.Pad = pad;
+                slot.LastConnected = true;
+                var payload = Serialize(i, pad.GetCurrentReading());
+                // Only send on change. Holding a button otherwise posts an
+                // identical message every frame, and each one crosses a
+                // process boundary.
+                if (payload == slot.LastPayload) continue;
+                slot.LastPayload = payload;
+                Post(payload);
+            }
         }
 
         /// <summary>
-        /// Apply rumble to the current controller. Called when the page sends a
+        /// Apply rumble to a specific controller. Called when the page sends a
         /// "vibrate" message (from GamepadHapticActuator.playEffect in JS).
         ///
         /// Windows.Gaming.Input exposes four motors (left/right motor and
@@ -100,9 +134,10 @@ namespace RommForXbox.Shell
         /// support vibration is silently ignored — rumble is a nicety, never a
         /// reason to disrupt the input path.
         /// </summary>
-        public void SetVibration(double leftMotor, double rightMotor)
+        public void SetVibration(int index, double leftMotor, double rightMotor)
         {
-            var pad = _currentPad;
+            if (index < 0 || index >= MaxPads) return;
+            var pad = _slots[index].Pad;
             if (pad == null) return;
             try
             {
@@ -116,13 +151,19 @@ namespace RommForXbox.Shell
             }
             catch (Exception)
             {
-                // Pad disconnected between reading _currentPad and setting
+                // Pad disconnected between reading the slot and setting
                 // Vibration, or the pad does not support rumble. Either way,
                 // nothing to do.
             }
         }
 
-        private static string Serialize(GamepadReading r)
+        private static string DisconnectJson(int index)
+        {
+            return "{\"t\":\"pad\",\"index\":" + index
+                 + ",\"connected\":false}";
+        }
+
+        private static string Serialize(int index, GamepadReading r)
         {
             var b = r.Buttons;
             bool Down(GamepadButtons flag) => (b & flag) == flag;
@@ -137,7 +178,9 @@ namespace RommForXbox.Shell
              * buttons[7].value, with .pressed derived from a threshold. Sending
              * the raw value lets the JS side reconstruct both. Digital buttons
              * stay as booleans — only the two triggers carry analog data. */
-            var sb = new StringBuilder("{\"t\":\"pad\",\"connected\":true,\"buttons\":[");
+            var sb = new StringBuilder("{\"t\":\"pad\",\"index\":");
+            sb.Append(index);
+            sb.Append(",\"connected\":true,\"buttons\":[");
             sb.Append(B(Down(GamepadButtons.A))).Append(',')
               .Append(B(Down(GamepadButtons.B))).Append(',')
               .Append(B(Down(GamepadButtons.X))).Append(',')
@@ -185,8 +228,12 @@ namespace RommForXbox.Shell
                 // taking the app down for. Pause the feed only; the page's next
                 // "ready" message re-arms it via Start.
                 _posting = false;
-                _lastPayload = null;
-                _lastConnected = false;
+                foreach (var s in _slots)
+                {
+                    s.LastPayload = null;
+                    s.LastConnected = false;
+                    s.Pad = null;
+                }
             }
         }
     }

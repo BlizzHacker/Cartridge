@@ -1174,11 +1174,12 @@ async function startLocal(p, g) {
   bindHostPadToPlayerOne();
 }
 
-// Poll until EmulatorJS and a pad are both up, then, if EmulatorJS has not
-// already claimed the pad for a player, claim it for player 1. Only ever fills
-// an EMPTY slot, so a player who reassigns controllers in EmulatorJS's own
-// settings is never overridden. Self-terminating: it stops on the first
-// successful bind, when local play ends, or after a bounded wait.
+// Poll until EmulatorJS and pads are both up, then, for each connected pad,
+// if EmulatorJS has not already claimed it for a player, claim it for the
+// player matching its index. Only ever fills EMPTY slots, so a player who
+// reassigns controllers in EmulatorJS's own settings is never overridden.
+// Self-terminating: it stops when all pads are bound, when local play ends,
+// or after a bounded wait.
 //
 // The bound is 2 minutes (1200 × 100ms), not the original 15 seconds.
 // EmulatorJS core downloads range from 10–50MB, and on a slow LAN connection
@@ -1197,14 +1198,28 @@ function bindHostPadToPlayerOne() {
     try {
       const e = window.EJS_emulator;
       const gp = e && e.gamepad;
-      const pad = gp && gp.gamepads && gp.gamepads[0];
-      if (e && pad && Array.isArray(e.gamepadSelection)) {
-        if (!e.gamepadSelection[0]) {
-          e.gamepadSelection[0] = pad.id + '_' + pad.index;
-          if (typeof e.updateGamepadLabels === 'function') e.updateGamepadLabels();
-        }
-        clearInterval(iv);
+      if (!e || !gp || !gp.gamepads || !Array.isArray(e.gamepadSelection)) {
+        if (view !== 'local' || tries > MAX_TRIES) clearInterval(iv);
+        return;
       }
+      /* Bind every connected pad to the player slot matching its index.
+       * Pad 0 → player 1, pad 1 → player 2, etc. This is what makes local
+       * multiplayer work: previously only gamepads[0] was ever bound, so a
+       * second controller sat invisible to the game no matter how many were
+       * physically connected. */
+      let allBound = true;
+      for (let i = 0; i < gp.gamepads.length; i++) {
+        const pad = gp.gamepads[i];
+        if (!pad) continue;
+        if (!e.gamepadSelection[i]) {
+          e.gamepadSelection[i] = pad.id + '_' + pad.index;
+          allBound = false;
+        }
+      }
+      if (allBound && typeof e.updateGamepadLabels === 'function') {
+        e.updateGamepadLabels();
+      }
+      if (allBound) clearInterval(iv);
     } catch (_) { /* keep polling until the emulator is up */ }
     if (view !== 'local' || tries > MAX_TRIES) clearInterval(iv);
   }, 100);
